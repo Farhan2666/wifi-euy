@@ -237,7 +237,7 @@ public final class Mt7601PostBoot {
   /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
   void armResponses()throws IOException;
  }
- public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION}
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION}
  public static final class Failure extends IOException {
   public final Stage stage;public final boolean deviceMayHaveChanged;
   Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
@@ -247,7 +247,8 @@ public final class Mt7601PostBoot {
   private final Session session;
   private final Mt7601Mcu.CommandSession commands;
   private final long asic,revision;
-  private boolean attemptedRf,attemptedInitialCal;
+  private boolean attemptedRf,attemptedInitialCal,attemptedIqCal;
+  private InitialCalibration initialCalibration;
   private Mt7601RfPlan.Plan rfPlan;
   Result(int m,int b,int v,Session s,Mt7601Mcu.CommandSession c,long a,long rev){
    macPairs=m;bbpPairs=b;bbpVersion=v;session=s;commands=c;asic=a;revision=rev;
@@ -296,16 +297,72 @@ public final class Mt7601PostBoot {
     s.rfWrite(0,4,v|0x80);s.pause(2);
     calibrate(9,0);
     s.identity(asic,revision);
-    return new InitialCalibration(raw,delta);
+    initialCalibration=new InitialCalibration(raw,delta);return initialCalibration;
    }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
   }
+  /**
+   * Second segment of Linux v6.12 phy.c mt7601u_init_cal.
+   * Synthetic only. RXDC briefly enables RX (never MAC TX) and then
+   * disables it, before any further calibration. TSSI/temperature
+   * compensation and verified channel setup remain mandatory.
+   */
+  public synchronized IqCalibration calibrateIq()throws Failure{
+   Session s=session;s.stage=Stage.RF_IQ_CALIBRATION;s.changed=false;
+   try{
+    if(initialCalibration==null||attemptedIqCal||commands.failed())
+     throw new IOException("Fresh successful oscillator calibration required");
+    attemptedIqCal=true;
+    s.identity(asic,revision);
+    rxdc();
+    // 20 MHz TX and RX bandwidth filters, then LOFT, TXIQ, RXIQ, DPD.
+    calibrate(6,1);calibrate(6,0);
+    calibrate(4,0);calibrate(5,0);calibrate(8,0);
+    calibrate(7,initialCalibration.temperatureDelta);
+    rxdc();
+    s.identity(asic,revision);
+    return new IqCalibration(initialCalibration.temperatureDelta,2,6);
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
+  private void rxdc()throws IOException{
+   Session s=session;s.idle();
+   Exception primary=null;
+   boolean attempted=false;
+   try{
+    attempted=true;
+    // Only the pinned calibration routine uses temporary MAC RX.
+    s.write(MAC_CTRL,8);
+    commands.executeBatch(12,randomBatches(BBP_BASE,new int[]{158,0x8d,159,0xfc,158,0x8c,159,0x4c}));
+    boolean ready=false;
+    for(int i=0;i<20;i++){
+     s.pause(1);s.bbpWrite(158,0x8c);
+     if(s.bbpRead(159)==0x0c){ready=true;break;}
+    }
+    if(!ready)throw new IOException("RXDC calibration timeout");
+   }catch(IOException|RuntimeException e){primary=e;throw e;}
+   finally{
+    // Even if an MCU command or poll failed, try the narrowly scoped
+    // MAC disable if the port is still usable. Never resume RX or TX.
+    if(attempted){
+     try{s.write(MAC_CTRL,0);s.waitBits(MAC_STATUS,3,0,20);}
+     catch(IOException|RuntimeException cleanup){
+      if(primary!=null)primary.addSuppressed(cleanup);else throw cleanup;
+     }
+    }
+   }
+   commands.executeBatch(12,randomBatches(BBP_BASE,new int[]{158,0x8d,159,0xe0}));
+   s.idle();
+  }
   private void calibrate(int id,int value)throws IOException{
-   byte[] b=new byte[8];put(b,0,id);put(b,4,value);commands.execute(31,b);
+   session.changed=true;byte[] b=new byte[8];put(b,0,id);put(b,4,value);commands.execute(31,b);
   }
  }
  public static final class InitialCalibration {
   public final int rawTemperature,temperatureDelta;
   InitialCalibration(int raw,int delta){rawTemperature=raw;temperatureDelta=delta;}
+ }
+ public static final class IqCalibration {
+  public final int temperatureDelta,rxdcPasses,mcuCalibrations;
+  IqCalibration(int delta,int passes,int count){temperatureDelta=delta;rxdcPasses=passes;mcuCalibrations=count;}
  }
  private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
  // Keep duplicate register writes and indexed BBP ordering intact.

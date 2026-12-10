@@ -13,7 +13,10 @@ public final class Mt7601PostBootTest {
   int controls,writes,sent,received,seq,arms;
   boolean cancel,noBbp,shortCommand,missingAck,wrongIdentity,active,failArm,allowRf,stuckRf;
   int rfTrim=-1,sample=12,tempReads;
-  boolean stuckTemp,badBbpEcho,badRfEcho;
+  boolean stuckTemp,badBbpEcho,badRfEcho,allowIq,stuckRxdc,failRxdcAck,failDisable;
+  int rxdcStarts,rxdcReads,rxdcStops,rxEnables;
+  boolean rxdcInProgress;
+  final List<Long> calibrationValues=new ArrayList<>();
   final List<Integer> rfAddresses=new ArrayList<>(),calibrations=new ArrayList<>();
   final Map<Integer,Integer> bbp=new HashMap<>(),rfValues=new HashMap<>();
   Fake(){regs.put(0,0x76010001L);regs.put(0x1000,0x76010500L);regs.put(0x730,1L);regs.put(0x80,3L);regs.put(0x20,0xc00000L);regs.put(0x1114,0x1f0000L);}
@@ -25,13 +28,17 @@ public final class Mt7601PostBootTest {
    if(t==0x40&&q==2&&b.length==0){
     writes++;int base=i&~3,shift=(i&2)*8;
     long val=(get(base)&~(65535L<<shift))|((long)v<<shift);
+    if(base==0x1004&&i==base&&v==0&&failDisable&&get(base)==8)return -1;
     regs.put(base,val);
+    if(base==0x1004&&(val&4)!=0)throw new AssertionError("MAC TX forbidden");
+    if(base==0x1004&&i==base&&v==8){if(!allowIq)throw new AssertionError("unexpected RX enable");rxEnables++;}
     if((i&2)!=0&&base==0x101c&&(val&0x20000)!=0){
      int offset=(int)((val>>>8)&255);
      if((val&0x10000)!=0){
       int data=offset==0?(noBbp?0:0x12):bbp.getOrDefault(offset,0);
       if(offset==47){tempReads++;if(stuckTemp)data|=0x10;}
       if(offset==49)data=sample&255;
+      if(offset==159&&rxdcInProgress&&bbp.getOrDefault(158,0)==0x8c){rxdcReads++;data=stuckRxdc?0x4c:0x0c;}
       regs.put(base,((long)(badBbpEcho&&offset!=0?offset^1:offset)<<8)|data);
      }else{
       bbp.put(offset,(int)(val&255));
@@ -48,7 +55,7 @@ public final class Mt7601PostBootTest {
      }
      if(!stuckRf)regs.put(base,(long)(badRfEcho&&(val&0x40000000L)==0?address^0x100:address)|rfValues.getOrDefault(address,0));
     }
-    if(base==0x1004&&(val&12)!=0)throw new AssertionError("RF MAC enable");
+    if(base==0x1004&&(val&12)!=0&&(!allowIq||val!=8))throw new AssertionError("Unexpected MAC enable");
     return 0;
    }
    throw new AssertionError("unexpected control");
@@ -63,8 +70,12 @@ public final class Mt7601PostBootTest {
    seq=(int)((h>>>16)&15);sent++;commands.add(cmd);cmdSeq.add(seq);
    if(b.length!=len+8||len>192||u32(b,b.length-4)!=0)throw new AssertionError("MCU framing");
    boolean rf=cmd==12&&len>=8&&(u32(b,4)&0x80000000L)!=0;
-   boolean cal=cmd==31&&len==8&&(u32(b,4)==1||u32(b,4)==9)&&u32(b,8)==0;
-   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&(rf||cal)))throw new AssertionError("bench command guard rejected pinned setup");
+   long id=len>=8?u32(b,4):0,value=len>=8?u32(b,8):0;
+   boolean cal=cmd==31&&len==8&&(((id==1||id==9)&&value==0)||
+     (allowIq&&((id==6&&value<=1)||((id==4||id==5||id==8)&&value==0)||id==7)));
+   boolean dc=allowIq&&cmd==12&&((len==32&&u32(b,4)==0x4000009eL&&u32(b,8)==0x8d&&u32(b,12)==0x4000009fL&&u32(b,16)==0xfc&&u32(b,20)==0x4000009eL&&u32(b,24)==0x8c&&u32(b,28)==0x4000009fL&&u32(b,32)==0x4c)||
+      (len==16&&u32(b,4)==0x4000009eL&&u32(b,8)==0x8d&&u32(b,12)==0x4000009fL&&u32(b,16)==0xe0));
+   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&(rf||cal||dc)))throw new AssertionError("bench command guard rejected pinned setup");
    if(shortCommand)return b.length-1;
    if(cmd==1){if(seq!=0||u32(b,4)!=1||u32(b,8)!=1||arms!=0)throw new AssertionError("Q_SELECT");}
    else if(arms!=1)throw new AssertionError("not armed");
@@ -77,7 +88,11 @@ public final class Mt7601PostBootTest {
      else if(allowRf&&(a&0xfff0ffc0)==0x80000000){rfAddresses.add(a);rfValues.put(((a>>>16)&15)<<14|(a&63)<<8,(int)v);}
      else throw new AssertionError("bad register");
     }
-   }else if(cal){calibrations.add((int)u32(b,4));}
+    if(dc){
+     if(len==32){if(get(0x1004)!=8)throw new AssertionError("RXDC requires RX only");rxdcStarts++;rxdcInProgress=true;}
+     else{if(get(0x1004)!=0)throw new AssertionError("RXDC cleanup requires idle MAC");rxdcStops++;rxdcInProgress=false;}
+    }
+   }else if(cal){calibrations.add((int)id);calibrationValues.add(value);}
    else if(cmd==8){
     int addr=(int)u32(b,4);for(int i=8;i<4+len;i+=4)mem.put(addr+i-8,u32(b,i));
    }else throw new AssertionError("unexpected MCU command");
@@ -85,7 +100,7 @@ public final class Mt7601PostBootTest {
   }
   public byte[] receive(int ms){
    if(ms!=300||seq==0||arms!=1)throw new AssertionError("unexpected ACK");
-   received++;if(missingAck)return null;
+   received++;if(missingAck||(failRxdcAck&&rxdcInProgress))return null;
    byte[] b=new byte[4];le(b,0,0x40000000L|((long)seq<<16));return b;
   }
  }
@@ -99,6 +114,10 @@ public final class Mt7601PostBootTest {
   e[0x34]=0x11;e[0x39]=1;e[0x3a]=20;e[0x44]=5;e[0xd1]=10;
   Arrays.fill(e,0x52,0x52+14,(byte)6);e[0xde]=0x3f;e[0xdf]=2;
   return e;
+ }
+ static Mt7601PostBoot.Result readyIq(Fake f,Mt7601Efuse.Profile p)throws IOException{
+  Mt7601PostBoot.Result result=run(f,512);f.allowRf=true;f.regs.put(0x13b0,0x00200000L);
+  result.prepareRfTables(p,6,0x7ff,true);result.calibrateOscillator();f.allowIq=true;return result;
  }
  public static void main(String[] args)throws Exception{
   Fake f=new Fake();Mt7601PostBoot.Result x=run(f,512);
@@ -170,6 +189,26 @@ public final class Mt7601PostBootTest {
   af.prepareRfTables(profile,6,0x7ff,true);ackFail.missingAck=true;
   fail(af::calibrateOscillator,Mt7601PostBoot.Stage.RF_INITIAL_CALIBRATION,true,"missing calibration ACK");
   check(ackFail.calibrations.equals(Arrays.asList(1)),"failed calibration never replayed");
+  cal.allowIq=true;
+  Mt7601PostBoot.IqCalibration iq=calibrated.calibrateIq();
+  check(iq.rxdcPasses==2&&iq.mcuCalibrations==6&&iq.temperatureDelta==78,"second calibration stage completed");
+  check(cal.calibrations.equals(Arrays.asList(1,9,6,6,4,5,8,7))&&cal.calibrationValues.equals(Arrays.asList(0L,0L,1L,0L,0L,0L,0L,78L)),"pinned BW/LOFT/TXIQ/RXIQ/DPD order");
+  check(cal.rxdcStarts==2&&cal.rxdcStops==2&&cal.rxEnables==2&&cal.rxdcReads==2&&cal.get(0x1004)==0,"RXDC RX-only and disabled after both passes");
+  check(cal.arms==1&&cal.received==22&&cal.cmdSeq.get(cal.cmdSeq.size()-1)==7,"MCU sequence wraps across calibration");
+  fail(calibrated::calibrateIq,Mt7601PostBoot.Stage.RF_IQ_CALIBRATION,false,"IQ calibration cannot replay");
+  fail(unprepared::calibrateIq,Mt7601PostBoot.Stage.RF_IQ_CALIBRATION,false,"initial calibration required");
+  Fake dcTimeout=new Fake();Mt7601PostBoot.Result dc=readyIq(dcTimeout,profile);dcTimeout.stuckRxdc=true;
+  fail(dc::calibrateIq,Mt7601PostBoot.Stage.RF_IQ_CALIBRATION,true,"RXDC timeout");
+  check(dcTimeout.rxdcReads==20&&dcTimeout.get(0x1004)==0&&dcTimeout.calibrations.size()==2,"bounded RXDC poll disables RX and aborts later calibration");
+  Fake dcAck=new Fake();Mt7601PostBoot.Result da=readyIq(dcAck,profile);dcAck.failRxdcAck=true;
+  fail(da::calibrateIq,Mt7601PostBoot.Stage.RF_IQ_CALIBRATION,true,"RXDC intro ACK timeout");
+  check(dcAck.get(0x1004)==0&&dcAck.calibrations.size()==2&&dcAck.rxdcStarts==1,"MCU failure attempts MAC disable");
+  Fake disable=new Fake();Mt7601PostBoot.Result dis=readyIq(disable,profile);disable.failDisable=true;
+  fail(dis::calibrateIq,Mt7601PostBoot.Stage.RF_IQ_CALIBRATION,true,"RX disable failure aborts entire stage");
+  check(disable.rxdcStops==0&&disable.calibrations.size()==2,"uncertain RX disable prevents further commands");
+  byte[] signed=calibration();signed[0xd1]=20;Fake cold=new Fake();cold.sample=10;
+  Mt7601PostBoot.Result co=readyIq(cold,Mt7601Efuse.parse(signed));co.calibrateIq();
+  check(cold.calibrationValues.get(cold.calibrationValues.size()-1)==(0xffffffffL&-390),"negative DPD temperature encoded as signed 32-bit");
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }
