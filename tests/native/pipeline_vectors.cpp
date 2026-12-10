@@ -6,6 +6,7 @@
 #include "protected_lab.h"
 #include "ip_bridge.h"
 #include "lease_maintenance.h"
+#include "mt7601_frames.h"
 #include <stdexcept>
 using namespace devourer::sta;
 namespace net=wifi_euy::net;
@@ -28,8 +29,41 @@ Bytes dhcp_reply(const Mac& own,uint8_t type,uint32_t xid){
  net::option(b,6,kGateway);net::option(b,51,60);net::option(b,58,10);net::option(b,59,50);b.push_back(255);
  return net::udp_frame(own,kRouter,kGateway,0xffffffff,67,68,b);
 }
+// Synthetic adapter: encode TXINFO/TXWI then recover exactly the on-air MPDU;
+// encode AP RXWI/DMA then use the production station decoder. No USB or RF.
+namespace mt=wifi_euy::mt7601;
+Bytes mt_tx(const Bytes& f,const Mac& own,const Mac& ap){
+ auto packet=mt::tx_packet(f,own,ap,1);
+ size_t h=mt::header_size(f.data(),f.size()),pad=h%4?2:0;
+ if((mt::le16(packet.data()+10)&0xfff)!=f.size())throw std::runtime_error("TXWI length");
+ Bytes air(packet.begin()+24,packet.begin()+24+h);
+ air.insert(air.end(),packet.begin()+24+h+pad,packet.begin()+24+f.size()+pad);
+ if(air!=f)throw std::runtime_error("MT TX round trip");
+ return air;
+}
+Bytes mt_rx(const Bytes& f,const Mac& own,const Mac& ap){
+ size_t dma=(28+f.size()+3)&~size_t(3);Bytes usb(dma+8,0);
+ mt::w16(usb.data(),uint16_t(dma));mt::w32(usb.data()+8,uint32_t(f.size())<<16);
+ std::copy(f.begin(),f.end(),usb.begin()+32);
+ auto decoded=mt::rx_packets(usb,own,ap,mt::Fcs::absent);
+ if(decoded.frames.size()!=1||decoded.frames[0]!=f)throw std::runtime_error("MT RX round trip");
+ return std::move(decoded.frames[0]);
+}
+void mt_pump(StationSm& sm,FixtureAp& ap,const Mac& own,const Mac& bssid){
+ for(unsigned round=0;round<8;round++){
+  Bytes f;bool moved=false;
+  while(sm.pop_tx(&f)){
+   moved=true;auto response=ap.respond(mt_tx(f,own,bssid));
+   if(!response.empty()){auto rx=mt_rx(response,own,bssid);sm.on_rx(rx.data(),rx.size(),0);}
+   if(f[0]==kFcAssocReq&&ap.assoc_status==0&&ap.sends_msg1){
+    auto rx=mt_rx(ap.eapol_frame(ap.msg1()),own,bssid);sm.on_rx(rx.data(),rx.size(),0);
+   }
+  }
+  if(!moved)break;
+ }
+}
 struct AirFixture {
- wifi_euy::ProtectedLab& link;FixtureAp& ap;Mac own;
+ wifi_euy::ProtectedLab& link;FixtureAp& ap;Mac own,bssid;
  uint16_t seq=1;
  uint64_t down_pn=0,last_up_pn=0;
  Bytes protect_down(const Bytes& eth){
@@ -41,12 +75,12 @@ struct AirFixture {
   auto n=ccmp_encrypt(ap.crypto,ap.ptk+32,h.data(),h.size(),kBssid,++down_pn,0,
                       body.data(),body.size(),f.data(),f.size());
   if(!n)throw std::runtime_error("synthetic AP encrypt failed");
-  f.resize(n);return f;
+  f.resize(n);return mt_rx(f,own,bssid);
  }
  Bytes down(const Bytes& eth,uint32_t now){auto f=protect_down(eth);return link.receive(f,now,seq++);}
  Bytes up(const Bytes& eth){
   if(eth.empty())throw std::runtime_error("missing station outbound Ethernet");
-  auto f=link.transmit(eth,seq++);
+  auto f=mt_tx(link.transmit(eth,seq++),own,bssid);
   if(f.size()<40||!(f[1]&kFcProtected)||!(f[1]&kFcToDs)||!net::eq(f.data()+10,own))
    throw std::runtime_error("bad protected station header");
   Bytes plain(ccmp_decrypted_len(f.size(),24));size_t len=0;uint64_t pn=0;
@@ -65,12 +99,12 @@ void run_pipeline(){
  uint8_t nonce[32];std::memset(nonce,0x27,32);
  auto* bss=discovered(table);
  require(bss&&sm.configure(crypto,kSsid,kPsk,kOwn)&&sm.join(*bss,nonce,0),"configure and join discovered BSS");
- pump(sm,ap,0);
+ Mac own{},bssid{};std::copy_n(kOwn,6,own.begin());std::copy_n(kBssid,6,bssid.begin());
+ mt_pump(sm,ap,own,bssid);
  require(sm.keyed()&&ap.saw_auth&&ap.saw_assoc&&ap.saw_msg4&&
     std::memcmp(sm.supplicant().ptk(),ap.ptk,48)==0,"WPA2 station/AP establish same PTK");
- Mac own{},bssid{};std::copy_n(kOwn,6,own.begin());std::copy_n(kBssid,6,bssid.begin());
  wifi_euy::ProtectedLab link(crypto,sm,own,bssid);link.keys();
- AirFixture air{link,ap,own};net::DhcpLab dhcp(own,kXid);
+ AirFixture air{link,ap,own,bssid};net::DhcpLab dhcp(own,kXid);
  auto d=air.up(dhcp.tick(0));
  require(net::u16(d.data()+12)==0x0800&&net::u32(d.data()+46)==kXid&&d[282]==53&&d[284]==1,
      "AP decrypts DHCP DISCOVER");

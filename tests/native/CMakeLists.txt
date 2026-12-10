@@ -35,3 +35,7 @@ add_executable(pipeline_vectors pipeline_vectors.cpp)
 target_include_directories(pipeline_vectors PRIVATE "${DEPS}/devourer/src" "${DEPS}/devourer/tests" "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
 target_link_libraries(pipeline_vectors PRIVATE mbedcrypto OpenSSL::Crypto)
 add_test(NAME protected_network_pipeline COMMAND pipeline_vectors)
+
+add_executable(mt7601_frame_vectors mt7601_frame_vectors.cpp)
+target_include_directories(mt7601_frame_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
+add_test(NAME mt7601_station_frames COMMAND mt7601_frame_vectors)
