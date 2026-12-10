@@ -15,3 +15,6 @@ The short station lab now attempts encrypted DHCP and ARP conflict/gateway check
 
 ## v0.5
 Temporary IPv4-only VPN via Android TUN, userspace Ethernet/ARP bridge, software CCMP, USB radio. The native build is opt-in. No persistent link or verified end-to-end internet; rekeys terminate the lab.
+
+## v0.7
+v0.5 and v0.6 ARM64 and host builds passed. Add opt-in bound HTTPS evidence and explicit physical gates (physical-test.md). No hardware/Internet acceptance yet; 45-second IPv4 lab remains limited, pairwise rekey/lease renewal unsupported.

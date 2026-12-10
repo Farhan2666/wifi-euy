@@ -14,7 +14,7 @@ public final class MainActivity extends Activity {
  private static final String ACTION="com.euy.wifi.USB_PERMISSION";
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
  private final Handler handler=new Handler(Looper.getMainLooper());
- private UsbManager manager;private LinearLayout list;private TextView status,report;private Button refresh;private Spinner channelPicker;private int pendingChannel;private static final int VPN_CONSENT=700;private UsbVpnLab.Request vpnRequest;private Button stopVpn;private String vpnSeen="";
+ private UsbManager manager;private LinearLayout list;private TextView status,report;private Button refresh;private Spinner channelPicker;private int pendingChannel;private static final int VPN_CONSENT=700;private UsbVpnLab.Request vpnRequest;private Button stopVpn;private String vpnSeen="";private boolean vpnWasActive;private TextView evidence;
  private String pending,token;private PendingIntent permissionIntent;private boolean busy,destroyed;private int requestCode;
  private Set<String> names=Collections.emptySet();
  private static final int TEAL=Color.rgb(8,126,120),INK=Color.rgb(20,40,47);
@@ -22,7 +22,7 @@ public final class MainActivity extends Activity {
  if(!ACTION.equals(i.getAction())||pending==null||token==null||!token.equals(i.getStringExtra("token")))return;
  UsbDevice d=manager.getDeviceList().get(pending);int channel=pendingChannel;clearRequest();if(d==null||!manager.hasPermission(d)){setBusy(false);status.setText("Izin ditolak atau adapter dilepas.");return;}startProbe(d,channel);
  }};
- private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());String vs=UsbVpnLab.status();if(!vs.equals(vpnSeen)){vpnSeen=vs;if(!busy&&!UsbVpnLab.report().isEmpty())report.setText(UsbVpnLab.report());render();}if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
+ private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());String vs=UsbVpnLab.status();boolean active=UsbVpnLab.active();evidence.setText(UsbVpnLab.evidence());if(!vs.equals(vpnSeen)||active!=vpnWasActive){vpnSeen=vs;vpnWasActive=active;if(!busy&&!UsbVpnLab.report().isEmpty())report.setText(UsbVpnLab.report());render();}if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
  @Override public void onCreate(Bundle b){super.onCreate(b);manager=(UsbManager)getSystemService(USB_SERVICE);makeUi();IntentFilter f=new IntentFilter(ACTION);ContextCompat.registerReceiver(this,receiver,f,ContextCompat.RECEIVER_NOT_EXPORTED);render();}
  @Override protected void onResume(){super.onResume();handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
@@ -31,8 +31,8 @@ public final class MainActivity extends Activity {
  private TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);t.setPadding(0,dp(5),0,dp(5));return t;}
  private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
  private void makeUi(){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(18),dp(22),dp(24));scroll.addView(root);setContentView(scroll);
- root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.6.0-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. MT7601U murah: diagnostik saja. Tanpa root.",16,INK,false));
- status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);stopVpn=button("Hentikan VPN lab",()->{UsbVpnLab.cancel(this);render();});stopVpn.setVisibility(NativeRadio.available()?android.view.View.VISIBLE:android.view.View.GONE);root.addView(stopVpn);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif dan uji WPA2 + DHCP/ARP + VPN IPv4 melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
+ root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.7.0-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. MT7601U murah: diagnostik saja. Tanpa root.",16,INK,false));
+ status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);evidence=text("",14,TEAL,false);root.addView(evidence);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);stopVpn=button("Hentikan VPN lab",()->{UsbVpnLab.cancel(this);render();});stopVpn.setVisibility(NativeRadio.available()?android.view.View.VISIBLE:android.view.View.GONE);root.addView(stopVpn);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif dan uji WPA2 + DHCP/ARP + VPN IPv4 melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
  root.addView(text("Hasil diagnostik",20,INK,true));report=text("Belum ada pengujian.",14,INK,false);report.setTypeface(android.graphics.Typeface.MONOSPACE);report.setTextIsSelectable(true);root.addView(report);
  root.addView(button("Salin hasil diagnostik",()->{android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("WiFi Euy diagnostic",report.getText()));Toast.makeText(this,"Hasil disalin",Toast.LENGTH_SHORT).show();}));
  root.addView(text("Build radio lab: uji VPN IPv4 opsional dan sementara. Saat VPN aktif, lalu lintas dapat terputus. Internet belum terverifikasi. Matikan data seluler dan WiFi internal sebelum uji.",14,INK,false));}
@@ -57,9 +57,11 @@ public final class MainActivity extends Activity {
   if(Build.VERSION.SDK_INT>=26)secret.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
   form.addView(secret);
   CheckBox vpn=new CheckBox(this);vpn.setText("Uji VPN IPv4 (maks. 45 detik setelah DHCP)");form.addView(vpn);
+  CheckBox https=new CheckBox(this);https.setText("Uji HTTPS otomatis ke example.com");https.setEnabled(false);form.addView(https);
+  vpn.setOnCheckedChangeListener((button,checked)->{https.setEnabled(checked);if(!checked)https.setChecked(false);});
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Uji WPA2 · channel "+channel)
-   .setMessage("Hanya jaringan yang kamu miliki atau diizinkan. Masukkan BSSID dari hasil scan pada channel yang sama. Uji DHCP/ARP saja jika opsi VPN tidak dicentang. Opsi VPN dapat mengalihkan trafik perangkat sementara dan menggantikan VPN lain. Matikan WiFi internal dan data seluler untuk uji sebenarnya.")
-   .setView(form).setNegativeButton("Batal",(x,y)->{}).setPositiveButton("Uji",null).create();
+   .setMessage("Hanya jaringan yang kamu miliki atau diizinkan. Masukkan BSSID dari hasil scan pada channel yang sama. Uji DHCP/ARP saja jika opsi VPN tidak dicentang. Opsi VPN dapat mengalihkan trafik perangkat sementara dan menggantikan VPN lain. Matikan WiFi internal dan data seluler untuk uji sebenarnya. Jika opsi HTTPS dicentang, satu request HTTPS dikirim ke example.com melalui VPN; tidak mengirim SSID atau password.")
+    .setView(wrapForm(form)).setNegativeButton("Batal",(x,y)->{}).setPositiveButton("Uji",null).create();
   final boolean[] submitted={false};
   dialog.setOnDismissListener(x->{secret.getText().clear();if(!submitted[0])setBusy(false);});
   dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
@@ -72,7 +74,7 @@ public final class MainActivity extends Activity {
     final byte[] credentials=pass;
     submitted[0]=true;dialog.dismiss();
     if(vpn.isChecked()){
-     vpnRequest=new UsbVpnLab.Request(d,channel,name,target,credentials);
+     vpnRequest=new UsbVpnLab.Request(d,channel,name,target,credentials,https.isChecked());
      try{Intent consent=android.net.VpnService.prepare(this);if(consent!=null)startActivityForResult(consent,VPN_CONSENT);else launchVpn();}
      catch(RuntimeException e){vpnRequest.wipe();vpnRequest=null;setBusy(false);status.setText("Izin VPN gagal.");}
      return;
@@ -90,6 +92,7 @@ public final class MainActivity extends Activity {
   dialog.show();
  }
 
+ private ScrollView wrapForm(LinearLayout form){ScrollView s=new ScrollView(this);s.addView(form);return s;}
  private void launchVpn(){
   UsbVpnLab.Request p=vpnRequest;vpnRequest=null;
   if(p==null){setBusy(false);return;}

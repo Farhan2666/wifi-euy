@@ -12,5 +12,14 @@ tests use independent OpenSSL AP and Mbed TLS station, including MIC
 tamper, replay, encrypted group reply and pairwise refusal.
 Pairwise rekey requires fresh nonce support; session still stops on it.
 A separate main-thread completion handler prevents stale VPN cleanup
-from racing a fresh request; underlying networks explicitly empty.
+from racing a fresh request. The v0.6 empty underlying-network setting is superseded below.
 45-second IPv4 lab limit remains. Real MIUI behavior is unverified.
+
+## v0.7 connectivity evidence
+Android documentation for VpnService.setUnderlyingNetworks states that an empty array indicates no underlying connection and no app traffic. v0.7 leaves the default metadata rather than advertising an empty array; no protected/underlying socket carries tunnel traffic. USB is not registered as an Android Network. MIUI might still refuse VPN routing without a standard default network, so real device testing is mandatory.
+
+The optional, unchecked HTTPS checkbox issues one request to https://example.com/ using the active Network only if it is a VPN with the leased USB IPv4 address. It refuses any other visible INTERNET-capable non-VPN network before the request, uses Network.openConnection with NO_PROXY, normal certificate validation, no redirect, no cache, checks the network and other visible uplinks again, and requires an HTTP 2xx response body and increasing TX/RX TUN counters. The counters are aggregate, not a cryptographic association between a request and a particular USB packet; router-side evidence is required. No credentials or packet contents are sent by the probe. DNS may take longer than socket timeouts; the separate daemon probe cannot outlive the logical session or report success after cancellation. No ordinary-network fallback. Manual testing remains possible with checkbox off. Default diagnostic APK has service disabled. 
+References:
+https://developer.android.com/reference/android/net/VpnService#setUnderlyingNetworks(android.net.Network[])
+https://developer.android.com/reference/android/net/Network#openConnection(java.net.URL,%20java.net.Proxy)
+https://developer.android.com/reference/android/net/ConnectivityManager#getActiveNetwork()

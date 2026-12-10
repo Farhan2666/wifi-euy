@@ -10,9 +10,10 @@ import android.system.Os;
 import android.system.OsConstants;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** Short, opt-in IPv4-only experiment. No tunnel server or network sockets. */
+/** Short, opt-in IPv4-only experiment. Optional VPN-bound HTTPS test; no tunnel server. */
 public final class UsbVpnLab extends VpnService {
  private static final String START="com.euy.wifi.VPN_LAB_START",STOP="com.euy.wifi.VPN_LAB_STOP",CHANNEL="usb_wifi_lab";
  private static final int ID=251;
@@ -29,17 +30,22 @@ public final class UsbVpnLab extends VpnService {
  private UsbManager manager;
  private Request request;
  private long nextCheck;
+ private final AtomicLong tunTx=new AtomicLong(),tunRx=new AtomicLong();
+ private HttpsLab https;
+ private volatile String httpsResult="HTTPS: tidak diminta.";
+ private static volatile String liveEvidence="";
  static final class Request {
-  final String device;final int vid,pid,channel;final byte[] ssid,bssid,password;
-  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p){device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
+  final String device;final int vid,pid,channel;final boolean checkHttps;final byte[] ssid,bssid,password;
+  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check){checkHttps=check;device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
   void wipe(){Arrays.fill(password,(byte)0);}
  }
  static boolean active(){return RUNNING.get()||PENDING.get()!=null;}
  static String status(){return message;}
  static String report(){return lastReport;}
+ static String evidence(){return liveEvidence;}
  static boolean launch(Context context,Request r){
   if(!NativeRadio.available()||RUNNING.get()||!PENDING.compareAndSet(null,r)){r.wipe();return false;}
-  message="Memulai VPN lab melalui USB…";lastReport="";
+  message="Memulai VPN lab melalui USB…";lastReport="";liveEvidence="";
   try{
    Intent i=new Intent(context,UsbVpnLab.class).setAction(START);
    if(Build.VERSION.SDK_INT>=26)context.startForegroundService(i);else context.startService(i);
@@ -70,8 +76,8 @@ public final class UsbVpnLab extends VpnService {
     report=NativeRadio.join(manager,d,p.channel,p.ssid,p.bssid,p.password,this);
    }catch(RuntimeException|LinkageError e){report="VPN lab gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}
    finally{p.wipe();closeTun();}
-   lastReport=report;message="VPN lab selesai / ditutup. Internet belum diverifikasi.";
-   completion.post(()->{main.removeCallbacksAndMessages(null);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();RUNNING.set(false);});
+   lastReport=report+"\nTUN TX packets: "+tunTx.get()+" / RX packets: "+tunRx.get()+"\n"+httpsResult;
+   completion.post(()->{main.removeCallbacksAndMessages(null);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();RUNNING.set(false);message="VPN lab selesai / ditutup. Periksa laporan pengujian.";});
   },"wifi-euy-vpn-lab").start();
   return START_NOT_STICKY;
  }
@@ -101,21 +107,26 @@ public final class UsbVpnLab extends VpnService {
   if(cancelled||tun!=null||VpnService.prepare(this)!=null)return false;
   try{
    tun=new Builder().setSession("WiFi Euy IPv4 lab").setMtu(1400)
-      .setUnderlyingNetworks(new android.net.Network[0])
+      // USB radio is not an Android Network. Leave system default metadata;
+      // do not advertise an empty underlying list (documented as no traffic).
       .addAddress(ip,prefix).addRoute("0.0.0.0",0).addDnsServer(dns).setBlocking(false).establish();
    if(tun==null)return false;
-   message="VPN IPv4 aktif (uji maks. 45 detik). Coba akses situs; belum terverifikasi.";return true;
+   message="VPN IPv4 aktif (uji maks. 45 detik). Internet belum terverifikasi.";
+   if(request.checkHttps){
+    https=new HttpsLab(this,ip,tunTx::get,tunRx::get);httpsResult="HTTPS: menunggu VPN.";https.start();
+   }
+   return true;
   }catch(RuntimeException e){closeTun();return false;}
  }
  public synchronized byte[] readTun(){
   if(cancelled||tun==null)return null;
-  try{int n=Os.read(tun.getFileDescriptor(),readBuffer,0,readBuffer.length);if(n<=0){cancelled=true;closeTun();return null;}return Arrays.copyOf(readBuffer,n);}
+  try{int n=Os.read(tun.getFileDescriptor(),readBuffer,0,readBuffer.length);if(n<=0){cancelled=true;closeTun();return null;}tunTx.incrementAndGet();return Arrays.copyOf(readBuffer,n);}
   catch(ErrnoException e){if(e.errno==OsConstants.EAGAIN||e.errno==OsConstants.EINTR)return null;cancelled=true;closeTun();return null;}
   catch(Exception e){cancelled=true;closeTun();return null;}
  }
  public synchronized boolean writeTun(byte[] packet){
   if(cancelled||tun==null||packet==null||packet.length>1500)return false;
-  try{return Os.write(tun.getFileDescriptor(),packet,0,packet.length)==packet.length;}
+  try{boolean ok=Os.write(tun.getFileDescriptor(),packet,0,packet.length)==packet.length;if(ok)tunRx.incrementAndGet();return ok;}
   catch(ErrnoException e){if(e.errno!=OsConstants.EAGAIN&&e.errno!=OsConstants.EINTR){cancelled=true;closeTun();}return false;}
   catch(Exception e){cancelled=true;closeTun();return false;}
  }
@@ -124,12 +135,19 @@ public final class UsbVpnLab extends VpnService {
   long now=SystemClock.elapsedRealtime();
   if(now>=nextCheck){
    nextCheck=now+500;
+   updateEvidence();
    UsbDevice d=manager.getDeviceList().get(request.device);
    if(d==null||d.getVendorId()!=request.vid||d.getProductId()!=request.pid||!manager.hasPermission(d)){cancelled=true;closeTun();}
   }
   return cancelled;
  }
+ private synchronized void updateEvidence(){
+  if(https!=null)httpsResult=https.result();
+  liveEvidence="TUN TX: "+tunTx.get()+" / RX: "+tunRx.get()+" paket\n"+httpsResult;
+ }
  public synchronized void closeTun(){
+  if(https!=null){https.cancel();httpsResult=https.result();https=null;}
+  updateEvidence();
   if(tun!=null){try{tun.close();}catch(java.io.IOException ignored){}tun=null;}
  }
 }
