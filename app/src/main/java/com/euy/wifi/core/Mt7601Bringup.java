@@ -30,6 +30,38 @@ public final class Mt7601Bringup {
    stage=s;deviceMayHaveChanged=changed;
   }
  }
+ /**
+  * Diagnostic snapshot only. Does not assert that the adapter is prepared,
+  * that firmware is trusted, or that it is safe to run the boot transaction.
+  * No output requests or bulk transfers.
+  */
+ public static String inspectReadiness(ProbeEngine.ControlPort port){
+  int[] registers={ASIC,MAC_REV,WLAN,CLOCK,MAC_CTRL,MAC_STATUS,PDMA,USB_DMA,BOOT,0x24};
+  String[] labels={"ASIC","MAC revision","WLAN","Clock/PLL","MAC control","MAC status","PDMA","USB DMA","MCU boot","eFuse control"};
+  long[] values=new long[registers.length];
+  boolean[] available=new boolean[registers.length];
+  StringBuilder result=new StringBuilder("MT7601U hardware snapshot (read-only)");
+  for(int i=0;i<registers.length;i++){
+   byte[] b=new byte[4];
+   if(port.read(0xc0,7,0,registers[i],b,1000)==4){
+    long v=ProbeEngine.littleEndian32(b);
+    if(v!=0xffffffffL){values[i]=v;available[i]=true;}
+   }
+   result.append("\n").append(labels[i]).append(": ").append(available[i]?
+       String.format(java.util.Locale.ROOT,"0x%08x",values[i]):"unavailable");
+   // Stop on wrong/unreadable silicon. No additional family-specific reads.
+   if(i==0&&(!available[i]||(values[i]>>>16)!=0x7601))return result.append("\nASIC family not confirmed; stopped.").toString();
+   if(i==1&&(!available[i]||values[i]==0))return result.append("\nMAC revision not confirmed; stopped.").toString();
+  }
+  for(boolean present:available)if(!present)return result.append("\nSnapshot incomplete; no readiness conclusion.").toString();
+  result.append("\nWLAN/clock enabled: ").append((values[2]&3)==3?"yes":"no");
+  result.append("; PLL/XTAL ready: ").append((values[3]&CLK_READY)==CLK_READY?"yes":"no");
+  result.append("\nMAC idle: ").append((values[4]&15)==0&&(values[5]&3)==0?"reported yes":"no");
+  result.append("; DMA idle: ").append((values[6]&0xa)==0&&(values[7]&0xc0000000L)==0?"reported yes":"no");
+  result.append("\nMCU boot flag: ").append(values[8]==0?"cold":values[8]==1?"running":"unexpected");
+  result.append("; eFuse selected/idle: ").append((values[9]&0xc0000000L)==0x80000000L?"reported yes":"no");
+  return result.append("\nSnapshot only; registers may change. No power-up, firmware upload, RF or internet test.").toString();
+ }
  private static final class Transaction {
   final Mt7601Mcu.PreparedPort p;
   Stage stage=Stage.VALIDATE;

@@ -102,6 +102,19 @@ public final class Mt7601BringupTest {
   Fake cancelled=new Fake();cancelled.cancel=true;
   refuses(()->run(cancelled),Mt7601Bringup.Stage.IDENTITY,false,"cancel before first transfer");
   check(cancelled.controls==0,"cancel no I/O");
+  Fake snap=new Fake();snap.regs.put(0x80,3L);snap.regs.put(0x20,0xc00000L);snap.regs.put(0x24,0x80000000L);
+  String report=Mt7601Bringup.inspectReadiness((t,q,v,i,d,ms)->{
+   if(t!=0xc0||q!=7||v!=0||d.length!=4||ms!=1000)throw new AssertionError("non-read diagnostic");
+   le(d,0,snap.get(i));return 4;
+  });
+  check(report.contains("PLL/XTAL ready: yes")&&report.contains("DMA idle: reported yes")&&report.contains("MCU boot flag: cold"),"read-only readiness snapshot");
+  int[] calls={0};
+  report=Mt7601Bringup.inspectReadiness((t,q,v,i,d,ms)->{calls[0]++;le(d,0,0x76100001L);return 4;});
+  check(calls[0]==1&&report.contains("ASIC family not confirmed"),"wrong ASIC stops snapshot");
+  report=Mt7601Bringup.inspectReadiness((t,q,v,i,d,ms)->{if(i==0x20)return -1;le(d,0,snap.get(i));return 4;});
+  check(report.contains("Snapshot incomplete")&&!report.contains("PLL/XTAL ready:"),"short read prevents readiness conclusion");
+  report=Mt7601Bringup.inspectReadiness((t,q,v,i,d,ms)->{le(d,0,i==0x24?0xffffffffL:snap.get(i));return 4;});
+  check(report.contains("eFuse control: unavailable"),"all-ones status unavailable");
   System.out.println("MT7601U cold bring-up: "+count+" checks passed");
  }
 }
