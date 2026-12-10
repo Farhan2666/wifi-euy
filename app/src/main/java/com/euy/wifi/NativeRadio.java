@@ -1,0 +1,33 @@
+package com.euy.wifi;
+import android.hardware.usb.*;
+import com.euy.wifi.core.Chipset;
+import com.euy.wifi.core.ScanSummary;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+/** Native radio lab. This class does not use Android's internal Wi-Fi stack. */
+final class NativeRadio {
+ private static final boolean AVAILABLE;
+ static {boolean loaded;try{System.loadLibrary("wifi_radio");loaded=true;}catch(LinkageError|SecurityException e){loaded=false;}AVAILABLE=loaded;}
+ private NativeRadio(){}
+ static boolean available(){return AVAILABLE;}
+ static boolean supports(UsbDevice d){
+  String id=Chipset.id(d.getVendorId(),d.getProductId());
+  return id.equals("2357:0120")||id.equals("2357:012d")||id.equals("0bda:b812")||id.equals("0bda:b82c");
+ }
+ static String scan(UsbManager manager,UsbDevice d,int channel){
+  if(!AVAILABLE)throw new IllegalStateException("Radio lab not built");
+  if(!supports(d)||channel<1||channel>11)throw new IllegalArgumentException("Unsupported adapter/channel");
+  if(!manager.hasPermission(d))throw new SecurityException("USB permission missing");
+  UsbDeviceConnection connection=manager.openDevice(d);
+  if(connection==null)throw new IllegalStateException("Cannot open USB device");
+  try{
+   // Native duplicates this fd before wrapping it; Java retains its original
+   // handle until native has destroyed the driver and released the interface.
+   byte[][] result=nativeScan(connection.getFileDescriptor(),d.getVendorId(),d.getProductId(),channel);
+   if(result==null||result.length==0)throw new IllegalStateException("No radio result");
+   String metadata=new String(result[0],StandardCharsets.UTF_8);
+   return metadata+"\n"+ScanSummary.render(Arrays.copyOfRange(result,1,result.length),channel);
+  }finally{connection.close();}
+ }
+ private static native byte[][] nativeScan(int fd,int vid,int pid,int channel);
+}

@@ -1,1 +1,1 @@
-CI run #2 (48539724001): SDK setup, core tests, compileDebugJavaWithJavac and assembleDebug succeeded; lintDebug failed (first error Comparator.comparing requires API 24). Artifact upload skipped. v0.1.1 fixes reported API mismatch, records lint reports even on failure; rerun pending. No physical hardware validation.
+CI run #4 (48542956114) v0.1.2: core tests, Android compile and lint passed; diagnostic APK artifact 16405025910. v0.2 native radio lab and upstream station vectors await CI. No physical hardware test.

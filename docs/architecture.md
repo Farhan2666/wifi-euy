@@ -1,5 +1,5 @@
 # Architecture and acceptance gates
-Target: stock Redmi Note 8 (ginkgo), no root, ordinary USB Wi-Fi adapter. Exact MIUI and power budget unknown. First candidate Archer T2U Plus 2357:0120, verify revision.
+Target: stock Redmi Note 8 (ginkgo), no root, ordinary USB Wi-Fi adapter. Exact MIUI and power budget unknown. Current station candidate is the RTL8822B family (e.g. T3U 2357:012d, verify revision and station capability). T2U Plus 2357:0120 remains diagnostic/scan-only. See radio-lab.md.
 
 1. USB control-plane: enumerate, request permission, open, claim without force, repeated read-only register access. Physical test pending.
 2. Radio: review Devourer licensing and pin commit; build Android NDK backend, wrap duplicated Android USB descriptor using libusb, validate ownership and cleanup. Confirm chipset and receive live beacons on authorized test AP.
@@ -8,4 +8,4 @@ Target: stock Redmi Note 8 (ginkgo), no root, ordinary USB Wi-Fi adapter. Exact 
 5. VPN: connect TUN to working USB IP path, route only after link ready, avoid loops, handle IPv6 explicitly, foreground service, detach/revocation teardown.
 6. Release: test speed, latency, temperature, power, reconnect and 30-minute stability. Review licensing before distribution.
 
-None of the radio, station, IP or VPN milestones is implemented yet.
+Native passive radio integration has been written but not yet compiled/tested on hardware. Android station, IP and VPN milestones remain open.

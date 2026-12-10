@@ -1,0 +1,56 @@
+name: Radio lab and upstream station tests
+on:
+  push:
+    paths:
+      - 'app/src/main/cpp/**'
+      - 'app/src/main/java/**'
+      - 'app/build.gradle'
+      - 'scripts/fetch-radio-deps.sh'
+      - '.github/workflows/radio-lab.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  station-core:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch locked upstream
+        run: bash scripts/fetch-radio-deps.sh
+      - name: Install host build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev libssl-dev pkg-config cmake ninja-build
+      - name: Configure station protocol tests (OpenSSL required)
+        run: >
+          cmake -S .radio-deps/devourer -B /tmp/dvr-host -G Ninja
+          -DDEVOURER_REQUIRE_STA_CRYPTO_TESTS=ON
+          -DDEVOURER_8814=OFF -DDEVOURER_JAGUAR2_8821C=OFF
+          -DDEVOURER_JAGUAR3_8822C=OFF -DDEVOURER_JAGUAR3_8822E=OFF
+          -DDEVOURER_8733B=OFF -DDEVOURER_KESTREL_8852B=OFF
+          -DDEVOURER_KESTREL_8852C=OFF
+      - name: Compile and run station test vectors
+        run: |
+          cmake --build /tmp/dvr-host --target Dot11Selftest BssTableSelftest SupplicantSelftest StationSmSelftest CcmpSelftest -j 2
+          ctest --test-dir /tmp/dvr-host --output-on-failure --no-tests=error -R '^(dot11_frames|bss_table|supplicant|station_sm|ccmp_framing)$'
+  android-radio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: 'false'
+      - name: Install SDK and NDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Fetch locked sources
+        run: bash scripts/fetch-radio-deps.sh
+      - name: Build ARM64 native radio lab
+        run: gradle --no-daemon -PenableRadioLab=true :app:assembleDebug :app:lintDebug
+      # No binary artifact: combined GPL driver distribution and firmware
+      # licensing must be reviewed before publication.

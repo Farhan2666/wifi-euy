@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.1.1-alpha | Diagnostic prototype, not an internet connection app.**
+**v0.2.0-alpha | USB diagnostics + opt-in passive radio lab, not an internet connection app.**
 
 Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on stock Android without root. No ESP32, firmware modification, server, or subscription.
 
@@ -12,6 +12,10 @@ Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on s
 - Offline 802.11 beacon/probe-response parser, tested on synthetic frames; not connected to a radio yet.
 - Copyable diagnostics; no internet permission or VPN service in this version.
 
+## Radio lab (source-only)
+
+See [native integration and pinned station-mode research](docs/radio-lab.md). A local opt-in ARM64 build uses Devourer via JNI/libusb for a passive scan; the default APK remains diagnostic-only. RTL8822BU/RTL8812BU is the new priority for station-mode testing. No Android radio/hardware test yet.
+
 ## Build and test
 
 Use Android Studio with JDK 17, Android SDK 35, and Gradle 8.7 / Android Gradle Plugin 8.6.1. This source archive does not contain a Gradle wrapper. With Gradle 8.7 installed:
@@ -22,7 +26,7 @@ gradle :app:assembleDebug :app:lintDebug
 ```
 
 APK output (after a successful build): `app/build/outputs/apk/debug/app-debug.apk`.
-GitHub Actions workflow also runs these tests and builds/uploads a debug APK artifact. CI run #2 compiled Java, passed core tests and assembled the debug APK, but failed lint before artifact upload. This patch fixes the reported API-level issue and raises minSdk to 24; the new run is pending verification. Physical installation and hardware testing are still pending.
+GitHub Actions workflow also runs these tests and builds/uploads a debug APK artifact. CI run #4 (48542956114) passed and published the v0.1.2 diagnostic APK. v0.2 CI is not yet verified. No physical testing.
 
 ## Test on a Redmi Note 8
 
@@ -34,4 +38,4 @@ GitHub Actions workflow also runs these tests and builds/uploads a debug APK art
 
 ## Remaining engineering milestones
 
-See [technical plan](docs/architecture.md) and [upstream resources](docs/resources.md). No station-mode driver, live scan, WPA2 handshake, DHCP, network bridge or VPN forwarding is implemented yet. The project is independent from Mirror Euy.
+See [technical plan](docs/architecture.md) and [upstream resources](docs/resources.md). The native passive scan integration is experimental and unverified on hardware. Android station mode, WPA2 handshake, DHCP, network bridge and VPN forwarding are not implemented yet. The project is independent from Mirror Euy.

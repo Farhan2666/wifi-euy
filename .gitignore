@@ -5,3 +5,7 @@ local.properties
 *.iml
 *.jks
 *.keystore
+
+.radio-deps/
+.cxx/
+**/.cxx/
