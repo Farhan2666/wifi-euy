@@ -6,6 +6,7 @@ import android.graphics.Color;
 import android.hardware.usb.*;
 import android.os.*;
 import android.widget.*;
+import androidx.core.content.ContextCompat;
 import com.euy.wifi.core.Chipset;
 import java.util.*;
 import java.util.concurrent.*;
@@ -22,7 +23,7 @@ public final class MainActivity extends Activity {
  UsbDevice d=manager.getDeviceList().get(pending);clearRequest();if(d==null||!manager.hasPermission(d)){setBusy(false);status.setText("Izin ditolak atau adapter dilepas.");return;}startProbe(d);
  }};
  private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
- @Override public void onCreate(Bundle b){super.onCreate(b);manager=(UsbManager)getSystemService(USB_SERVICE);makeUi();IntentFilter f=new IntentFilter(ACTION);if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);render();}
+ @Override public void onCreate(Bundle b){super.onCreate(b);manager=(UsbManager)getSystemService(USB_SERVICE);makeUi();IntentFilter f=new IntentFilter(ACTION);ContextCompat.registerReceiver(this,receiver,f,ContextCompat.RECEIVER_NOT_EXPORTED);render();}
  @Override protected void onResume(){super.onResume();handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
  @Override protected void onDestroy(){destroyed=true;clearRequest();handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);worker.shutdownNow();super.onDestroy();}
@@ -30,7 +31,7 @@ public final class MainActivity extends Activity {
  private TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);t.setPadding(0,dp(5),0,dp(5));return t;}
  private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
  private void makeUi(){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(18),dp(22),dp(24));scroll.addView(root);setContentView(scroll);
- root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.1.1-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. Tanpa root.",16,INK,false));
+ root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.1.2-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. Tanpa root.",16,INK,false));
  status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
  root.addView(text("Hasil diagnostik",20,INK,true));report=text("Belum ada pengujian.",14,INK,false);report.setTypeface(android.graphics.Typeface.MONOSPACE);report.setTextIsSelectable(true);root.addView(report);
  root.addView(button("Salin hasil diagnostik",()->{android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("WiFi Euy diagnostic",report.getText()));Toast.makeText(this,"Hasil disalin",Toast.LENGTH_SHORT).show();}));
