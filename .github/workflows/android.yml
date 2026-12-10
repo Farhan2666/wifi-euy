@@ -27,6 +27,13 @@ jobs:
         run: bash scripts/test-core.sh
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: wifi-euy-diagnostic-apk

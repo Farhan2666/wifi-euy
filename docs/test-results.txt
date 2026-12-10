@@ -1,1 +1,1 @@
-Original local source archive: 20 Java core checks passed. Repository variant awaits CI verification. No Android hardware tests or APK build verified yet.
+CI run #2 (48539724001): SDK setup, core tests, compileDebugJavaWithJavac and assembleDebug succeeded; lintDebug failed (first error Comparator.comparing requires API 24). Artifact upload skipped. v0.1.1 fixes reported API mismatch, records lint reports even on failure; rerun pending. No physical hardware validation.

@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.1.0-alpha | Diagnostic prototype, not an internet connection app.**
+**v0.1.1-alpha | Diagnostic prototype, not an internet connection app.**
 
 Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on stock Android without root. No ESP32, firmware modification, server, or subscription.
 
@@ -22,7 +22,7 @@ gradle :app:assembleDebug :app:lintDebug
 ```
 
 APK output (after a successful build): `app/build/outputs/apk/debug/app-debug.apk`.
-GitHub Actions workflow also runs these tests and builds/uploads a debug APK artifact. CI has not been executed here. The pure Java tests were executed locally; see `docs/test-results.txt`. Android SDK/Gradle were unavailable in the development environment, so the APK has not been built or installed.
+GitHub Actions workflow also runs these tests and builds/uploads a debug APK artifact. CI run #2 compiled Java, passed core tests and assembled the debug APK, but failed lint before artifact upload. This patch fixes the reported API-level issue and raises minSdk to 24; the new run is pending verification. Physical installation and hardware testing are still pending.
 
 ## Test on a Redmi Note 8
 
