@@ -128,11 +128,85 @@ std::vector<Bytes> scan(int fd,int vid,int pid,int channel){
  for(auto& frame:frames)result.push_back(std::move(frame));
  return result;
 }
+/* Public beacon observations only. Ignore dynamic timestamps/TIM when
+ * deduplicating; retain disagreements in SSID, channel or RSN. */
+Bytes beacon_key(const uint8_t* b,size_t n){
+ if(n<36)return {};
+ Bytes k(b+16,b+22);k.push_back(b[34]&16);
+ for(size_t i=36;i<n;){
+  if(n-i<2)return {};
+  uint8_t id=b[i],len=b[i+1];if(size_t(len)>n-i-2)return {};
+  if(id==0||id==3||id==61||id==48)k.insert(k.end(),b+i,b+i+2+len);
+  i+=2+len;
+ }
+ return k;
+}
+std::vector<Bytes> sweep(int fd,int vid,int pid){
+ std::unique_lock<std::mutex> one(radio_session,std::try_to_lock);
+ if(!one.owns_lock())throw std::runtime_error("Another USB radio session is active");
+ if(fd<0||!allowed(vid,pid))throw std::runtime_error("Invalid adapter");
+ UsbSession usb;open_usb(usb,fd,vid,pid);
+ auto logger=std::make_shared<Logger>();WiFiDriver driver(logger);
+ devourer::DeviceConfig cfg;cfg.rx.enable_with_tx=true;
+ auto radio=driver.CreateRadio(usb.handle,usb.ctx,nullptr,cfg);
+ if(!radio)throw std::runtime_error("Devourer rejected the adapter");
+ radio->InitWrite(SelectedChannel{1,0,CHANNEL_WIDTH_20});
+ auto caps=radio->GetAdapterCaps();
+ struct Observation{Bytes key,frame;};
+ std::vector<Observation> observations;observations.reserve(512);
+ std::mutex mu;std::atomic<int> tuned{0};
+ std::atomic<bool> ended{false};bool truncated=false;
+ std::exception_ptr rx_failure;
+ auto cb=[&](const Packet& p){
+  int ch=tuned.load();
+  if(!ch||p.RxAtrib.crc_err||p.RxAtrib.icv_err||p.RxAtrib.pkt_rpt_type!=RX_PACKET_TYPE::NORMAL_RX)return;
+  size_t n=p.Data.size();if(p.RxAtrib.fcs_present){if(n<4)return;n-=4;}
+  if(n<36||n>2304||((p.Data[0]&0xfc)!=0x80&&(p.Data[0]&0xfc)!=0x50))return;
+  const auto* b=p.Data.data();auto key=beacon_key(b,n);if(key.empty())return;
+  std::lock_guard<std::mutex> lock(mu);if(tuned.load()!=ch)return;
+  for(const auto& old:observations)if(old.key==key)return;
+  if(observations.size()>=512){truncated=true;return;}
+  observations.push_back({std::move(key),Bytes(b,b+n)});
+ };
+ std::thread rx([&]{try{radio->StartRxLoop(cb);}catch(...){rx_failure=std::current_exception();}ended.store(true);});
+ std::exception_ptr failure;unsigned visited=0;
+ try{
+  for(uint8_t ch=1;ch<=11&&!ended.load();++ch){
+   tuned.store(0);
+   if(ch!=1)radio->SetMonitorChannel(SelectedChannel{ch,0,CHANNEL_WIDTH_20});
+   std::this_thread::sleep_for(std::chrono::milliseconds(100));
+   tuned.store(ch);
+   auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(850);
+   while(!ended.load()&&std::chrono::steady_clock::now()<until)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+   tuned.store(0);if(!ended.load())++visited;
+  }
+ }catch(...){failure=std::current_exception();}
+ tuned.store(0);
+ // Never hold callback mutex during USB control calls.
+ while(!ended.load()){
+  try{radio->StopRxLoop();}catch(...){if(!failure)failure=std::current_exception();}
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+ }
+ rx.join();
+ if(rx_failure)std::rethrow_exception(rx_failure);if(failure)std::rethrow_exception(failure);
+ if(visited!=11)throw std::runtime_error("USB sweep ended early");
+ std::string info=std::string("Driver: ")+(caps.chip_name?caps.chip_name:"unknown")+
+  "\nUSB sweep: "+std::to_string(visited)+"/11 dwells completed; "+
+  (truncated?"observation limit reached; list incomplete":"bounded passive observations")+
+  "\nChannel taken from beacon, not dwell; reception unverified on phone.";
+ radio.reset();
+ std::vector<Bytes> result;result.reserve(observations.size()+1);
+ result.emplace_back(info.begin(),info.end());
+ for(auto& o:observations)result.push_back(std::move(o.frame));
+ return result;
+}
+
 }
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_com_euy_wifi_NativeRadio_nativeScan(JNIEnv* env,jclass,jint fd,jint vid,jint pid,jint channel){
  try{
-   auto frames=scan(fd,vid,pid,channel);jclass byteArray=env->FindClass("[B");if(!byteArray)return nullptr;
+   auto frames=channel==0?sweep(fd,vid,pid):scan(fd,vid,pid,channel);jclass byteArray=env->FindClass("[B");if(!byteArray)return nullptr;
    auto result=env->NewObjectArray(static_cast<jsize>(frames.size()),byteArray,nullptr);
    env->DeleteLocalRef(byteArray);if(!result)return nullptr;
    for(jsize i=0;i<static_cast<jsize>(frames.size());++i){
