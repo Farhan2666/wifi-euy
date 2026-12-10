@@ -12,7 +12,10 @@ public final class Mt7601PostBootTest {
   final List<Integer> commands=new ArrayList<>();
   int controls,writes,sent,received,seq,arms;
   boolean cancel,noBbp,shortCommand,missingAck,wrongIdentity,active,failArm,allowRf,stuckRf;
-  int rfTrim=-1;final List<Integer> rfAddresses=new ArrayList<>();
+  int rfTrim=-1,sample=12,tempReads;
+  boolean stuckTemp,badBbpEcho,badRfEcho;
+  final List<Integer> rfAddresses=new ArrayList<>(),calibrations=new ArrayList<>();
+  final Map<Integer,Integer> bbp=new HashMap<>(),rfValues=new HashMap<>();
   Fake(){regs.put(0,0x76010001L);regs.put(0x1000,0x76010500L);regs.put(0x730,1L);regs.put(0x80,3L);regs.put(0x20,0xc00000L);regs.put(0x1114,0x1f0000L);}
   long get(int r){return regs.getOrDefault(r,0L);}
   public int control(int t,int q,int v,int i,byte[] b,int ms){
@@ -23,11 +26,27 @@ public final class Mt7601PostBootTest {
     writes++;int base=i&~3,shift=(i&2)*8;
     long val=(get(base)&~(65535L<<shift))|((long)v<<shift);
     regs.put(base,val);
-    if((i&2)!=0&&base==0x101c&&(val&0x20000)!=0)regs.put(base,noBbp?0L:0x12L);
+    if((i&2)!=0&&base==0x101c&&(val&0x20000)!=0){
+     int offset=(int)((val>>>8)&255);
+     if((val&0x10000)!=0){
+      int data=offset==0?(noBbp?0:0x12):bbp.getOrDefault(offset,0);
+      if(offset==47){tempReads++;if(stuckTemp)data|=0x10;}
+      if(offset==49)data=sample&255;
+      regs.put(base,((long)(badBbpEcho&&offset!=0?offset^1:offset)<<8)|data);
+     }else{
+      bbp.put(offset,(int)(val&255));
+      if(offset==22&&(val&255)==0x40&&!stuckTemp)bbp.put(47,bbp.getOrDefault(47,0)&~0x10);
+      regs.put(base,val&~0x20000L);
+     }
+    }
     if((i&2)!=0&&base==0x500){
-     if(!allowRf||(val&0xffffff00L)!=0xc0000c00L)throw new AssertionError("unexpected RF CSR");
-     rfTrim=(int)(val&255);
-     if(!stuckRf)regs.put(base,val&0x7fffffffL);
+     if(!allowRf||(val&0x80000000L)==0)throw new AssertionError("unexpected RF CSR");
+     int address=(int)(val&0x3ff00L);
+     if((val&0x40000000L)!=0){
+      rfValues.put(address,(int)(val&255));
+      if(address==0xc00)rfTrim=(int)(val&255);
+     }
+     if(!stuckRf)regs.put(base,(long)(badRfEcho&&(val&0x40000000L)==0?address^0x100:address)|rfValues.getOrDefault(address,0));
     }
     if(base==0x1004&&(val&12)!=0)throw new AssertionError("RF MAC enable");
     return 0;
@@ -44,7 +63,8 @@ public final class Mt7601PostBootTest {
    seq=(int)((h>>>16)&15);sent++;commands.add(cmd);cmdSeq.add(seq);
    if(b.length!=len+8||len>192||u32(b,b.length-4)!=0)throw new AssertionError("MCU framing");
    boolean rf=cmd==12&&len>=8&&(u32(b,4)&0x80000000L)!=0;
-   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&rf))throw new AssertionError("bench command guard rejected pinned setup");
+   boolean cal=cmd==31&&len==8&&(u32(b,4)==1||u32(b,4)==9)&&u32(b,8)==0;
+   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&(rf||cal)))throw new AssertionError("bench command guard rejected pinned setup");
    if(shortCommand)return b.length-1;
    if(cmd==1){if(seq!=0||u32(b,4)!=1||u32(b,8)!=1||arms!=0)throw new AssertionError("Q_SELECT");}
    else if(arms!=1)throw new AssertionError("not armed");
@@ -52,12 +72,13 @@ public final class Mt7601PostBootTest {
     for(int i=4;i<4+len;i+=8){
      int a=(int)u32(b,i);long v=u32(b,i+4);
      mem.put(a,v);
-     if(a>=0x40000000&&a<=0x400000ff){bbpAddresses.add(a-0x40000000);bbpValues.add((int)v);}
+     if(a>=0x40000000&&a<=0x400000ff){bbpAddresses.add(a-0x40000000);bbpValues.add((int)v);bbp.put(a-0x40000000,(int)v);}
      else if(a>=0x410000&&a<=0x41ffff)regs.put(a-0x410000,v);
-     else if(allowRf&&(a&0xfff0ffc0)==0x80000000)rfAddresses.add(a);
+     else if(allowRf&&(a&0xfff0ffc0)==0x80000000){rfAddresses.add(a);rfValues.put(((a>>>16)&15)<<14|(a&63)<<8,(int)v);}
      else throw new AssertionError("bad register");
     }
-   }else if(cmd==8){
+   }else if(cal){calibrations.add((int)u32(b,4));}
+   else if(cmd==8){
     int addr=(int)u32(b,4);for(int i=8;i<4+len;i+=4)mem.put(addr+i-8,u32(b,i));
    }else throw new AssertionError("unexpected MCU command");
    return b.length;
@@ -126,6 +147,29 @@ public final class Mt7601PostBootTest {
   Fake noAck=new Fake();Mt7601PostBoot.Result na=run(noAck,512);noAck.allowRf=true;noAck.missingAck=true;noAck.regs.put(0x13b0,0x00200000L);
   fail(()->na.prepareRfTables(profile,6,0x7ff,true),Mt7601PostBoot.Stage.RF_TABLES,true,"RF command timeout");
   check(!noAck.rfAddresses.contains(0x80040000),"later RF bank not sent after failed first table");
+  Fake cal=new Fake();Mt7601PostBoot.Result calibrated=run(cal,512);cal.allowRf=true;cal.regs.put(0x13b0,0x00200000L);
+  calibrated.prepareRfTables(profile,6,0x7ff,true);cal.regs.put(0x504,0x1010L);cal.regs.put(0x50c,0x2020L);
+  Mt7601PostBoot.InitialCalibration initial=calibrated.calibrateOscillator();
+  check(initial.rawTemperature==12&&initial.temperatureDelta==78,"signed boot temperature and EEPROM reference");
+  check(cal.calibrations.equals(Arrays.asList(1,9))&&cal.rfValues.get(0x400)==0x8a,"R / VCO / TXDCOC sequence");
+  check(cal.arms==1&&cal.received==12&&cal.cmdSeq.get(cal.cmdSeq.size()-1)==12,"same MCU session through initial calibration");
+  check(cal.get(0x504)==0x1010L&&cal.get(0x50c)==0x2020L&&cal.bbp.get(22)==0,"temperature RF bypass and trigger restored");
+  check(cal.get(0x1004)==0,"MAC remains idle");
+  fail(calibrated::calibrateOscillator,Mt7601PostBoot.Stage.RF_INITIAL_CALIBRATION,false,"initial calibration not replayable");
+  Fake noRf=new Fake();Mt7601PostBoot.Result unprepared=run(noRf,512);
+  fail(unprepared::calibrateOscillator,Mt7601PostBoot.Stage.RF_INITIAL_CALIBRATION,false,"RF tables required");
+  Fake tempFail=new Fake();Mt7601PostBoot.Result tf=run(tempFail,512);tempFail.allowRf=true;tempFail.regs.put(0x13b0,0x00200000L);
+  tf.prepareRfTables(profile,6,0x7ff,true);tempFail.stuckTemp=true;
+  fail(tf::calibrateOscillator,Mt7601PostBoot.Stage.RF_INITIAL_CALIBRATION,true,"stuck temperature measurement");
+  check(tempFail.calibrations.isEmpty()&&tempFail.tempReads<=102,"no calibration after timeout");
+  Fake echo=new Fake();Mt7601PostBoot.Result er=run(echo,512);echo.allowRf=true;echo.regs.put(0x13b0,0x00200000L);
+  er.prepareRfTables(profile,6,0x7ff,true);echo.badRfEcho=true;
+  fail(er::calibrateOscillator,Mt7601PostBoot.Stage.RF_INITIAL_CALIBRATION,true,"wrong RF response register");
+  check(echo.calibrations.equals(Arrays.asList(1)),"no TXDCOC after RF echo mismatch");
+  Fake ackFail=new Fake();Mt7601PostBoot.Result af=run(ackFail,512);ackFail.allowRf=true;ackFail.regs.put(0x13b0,0x00200000L);
+  af.prepareRfTables(profile,6,0x7ff,true);ackFail.missingAck=true;
+  fail(af::calibrateOscillator,Mt7601PostBoot.Stage.RF_INITIAL_CALIBRATION,true,"missing calibration ACK");
+  check(ackFail.calibrations.equals(Arrays.asList(1)),"failed calibration never replayed");
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }

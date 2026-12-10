@@ -237,7 +237,7 @@ public final class Mt7601PostBoot {
   /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
   void armResponses()throws IOException;
  }
- public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES}
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION}
  public static final class Failure extends IOException {
   public final Stage stage;public final boolean deviceMayHaveChanged;
   Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
@@ -247,7 +247,8 @@ public final class Mt7601PostBoot {
   private final Session session;
   private final Mt7601Mcu.CommandSession commands;
   private final long asic,revision;
-  private boolean attemptedRf;
+  private boolean attemptedRf,attemptedInitialCal;
+  private Mt7601RfPlan.Plan rfPlan;
   Result(int m,int b,int v,Session s,Mt7601Mcu.CommandSession c,long a,long rev){
    macPairs=m;bbpPairs=b;bbpVersion=v;session=s;commands=c;asic=a;revision=rev;
   }
@@ -271,9 +272,40 @@ public final class Mt7601PostBoot {
     // The three pinned RF banks follow in order; no automatic retries.
     for(byte[][] table:plan.initialBatches())commands.executeBatch(12,table);
     s.identity(asic,revision);
-    return plan;
+    rfPlan=plan;return plan;
    }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
   }
+  /**
+   * First oscillator/DC calibration segment, synthetic transport only.
+   * Continues the same MCU sequence after RF tables. No channel tuning,
+   * MAC RX/TX enable or claim of completed calibration. A physical bench
+   * still needs RXDC, bandwidth/LOFT/IQ/DPD/TSSI and thermal control.
+   */
+  public synchronized InitialCalibration calibrateOscillator()throws Failure{
+   Session s=session;s.stage=Stage.RF_INITIAL_CALIBRATION;s.changed=false;
+   try{
+    if(rfPlan==null||attemptedInitialCal||commands.failed())
+     throw new IOException("Fresh successful RF table preparation required");
+    attemptedInitialCal=true;
+    s.identity(asic,revision);
+    int raw=s.bootTemperature();
+    int delta=rfPlan.temperatureDelta(raw);
+    // Linux phy.c mt7601u_init_cal: R then VCO then TXDCOC.
+    calibrate(1,0);
+    int v=s.rfRead(0,4);
+    s.rfWrite(0,4,v|0x80);s.pause(2);
+    calibrate(9,0);
+    s.identity(asic,revision);
+    return new InitialCalibration(raw,delta);
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
+  private void calibrate(int id,int value)throws IOException{
+   byte[] b=new byte[8];put(b,0,id);put(b,4,value);commands.execute(31,b);
+  }
+ }
+ public static final class InitialCalibration {
+  public final int rawTemperature,temperatureDelta;
+  InitialCalibration(int raw,int delta){rawTemperature=raw;temperatureDelta=delta;}
  }
  private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
  // Keep duplicate register writes and indexed BBP ordering intact.
@@ -354,6 +386,63 @@ public final class Mt7601PostBoot {
   void idle()throws IOException{
    if((read(MAC_CTRL)&15)!=0||(read(MAC_STATUS)&3)!=0||(read(0x208)&10)!=0)
     throw new IOException("MAC/PDMA is not idle");
+  }
+  int bbpRead(int reg)throws IOException{
+   if(reg<0||reg>255)throw new IOException("Invalid BBP register");
+   waitBits(BBP_CSR,1L<<17,0,20);
+   write(BBP_CSR,(long)reg<<8|0xb0000L);
+   waitBits(BBP_CSR,1L<<17,0,20);
+   long result=read(BBP_CSR);
+   if(((result>>>8)&255)!=reg)throw new IOException("BBP response register mismatch");
+   return (int)(result&255);
+  }
+  void bbpWrite(int reg,int val)throws IOException{
+   if(reg<0||reg>255||val<0||val>255)throw new IOException("Invalid BBP value");
+   waitBits(BBP_CSR,1L<<17,0,20);
+   write(BBP_CSR,(long)reg<<8|0xa0000L|val);
+   waitBits(BBP_CSR,1L<<17,0,20);
+  }
+  int rfRead(int bank,int reg)throws IOException{
+   if(bank<0||bank>15||reg<0||reg>63)throw new IOException("Invalid RF register");
+   long address=(long)bank<<14|(long)reg<<8;
+   waitBits(0x500,0x80000000L,0,20);
+   write(0x500,0x80000000L|address);
+   waitBits(0x500,0x80000000L,0,20);
+   long result=read(0x500);
+   if((result&0x3ff00L)!=address)throw new IOException("RF response register mismatch");
+   return (int)(result&255);
+  }
+  void rfWrite(int bank,int reg,int value)throws IOException{
+   if(bank<0||bank>15||reg<0||reg>63||value<0||value>255)throw new IOException("Invalid RF value");
+   waitBits(0x500,0x80000000L,0,20);
+   write(0x500,0xc0000000L|((long)bank<<14)|((long)reg<<8)|value);
+   waitBits(0x500,0x80000000L,0,20);
+  }
+  /**
+   * Linux phy.c bootup temperature read (BBP R47/R49 and RF bypass).
+   * A stuck measurement fails closed. Restoration on the successful path
+   * is verified; on uncertain I/O failure the whole lab session is invalid.
+   * Do not call on hardware before a validated reset/cleanup implementation.
+   */
+  int bootTemperature()throws IOException{
+   long setting=read(0x50c),bypass=read(0x504);
+   write(0x504,0);write(0x50c,0x10);write(0x504,0x10);
+   bbpWrite(47,bbpRead(47)|0x10);
+   bbpWrite(22,0x40);
+   int flag=0;boolean ready=false;
+   for(int i=0;i<100;i++){
+    flag=bbpRead(47);
+    if((flag&0x10)==0){ready=true;break;}
+    if(i<99)pause(1);
+   }
+   if(!ready)throw new IOException("Boot temperature measurement timeout");
+   bbpWrite(47,(flag&~7)|4);pause(1);
+   int temp=(byte)bbpRead(49);
+   bbpWrite(22,0);int reset=bbpRead(21);
+   bbpWrite(21,reset|2);bbpWrite(21,reset&~2);
+   write(0x504,0);write(0x50c,setting);write(0x504,bypass);
+   if(read(0x50c)!=setting||read(0x504)!=bypass)throw new IOException("RF bypass restoration mismatch");
+   return temp;
   }
   int bbpVersion()throws IOException{
    for(int i=0;i<20;i++){
