@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <array>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -18,6 +19,7 @@
 #include "WiFiDriver.h"
 #include "RxPacket.h"
 #include "SelectedChannel.h"
+#include "station_lab.h"
 namespace {
 using Bytes = std::vector<uint8_t>;
 std::mutex radio_session;
@@ -26,12 +28,8 @@ struct UsbSession {
  ~UsbSession(){if(handle){if(claimed)libusb_release_interface(handle,0);libusb_close(handle);}if(ctx)libusb_exit(ctx);if(fd>=0)close(fd);}
 };
 void require_usb(int rc,const char* what){if(rc<0)throw std::runtime_error(std::string(what)+": "+libusb_error_name(rc));}
-bool allowed(int vid,int pid){return (vid==0x2357&&(pid==0x0120||pid==0x012d))||(vid==0x0bda&&(pid==0xb812||pid==0xb82c));}
-std::vector<Bytes> scan(int fd,int vid,int pid,int channel){
- std::unique_lock<std::mutex> one(radio_session,std::try_to_lock);
- if(!one.owns_lock())throw std::runtime_error("Another USB radio session is active");
- if(fd<0||!allowed(vid,pid)||channel<1||channel>11)throw std::runtime_error("Invalid adapter or channel");
- UsbSession usb;
+bool allowed(int vid,int pid){return (vid==0x2357&&pid==0x012d)||(vid==0x0bda&&(pid==0xb812||pid==0xb82c));}
+void open_usb(UsbSession& usb,int fd,int vid,int pid){
  usb.fd=fcntl(fd,F_DUPFD_CLOEXEC,0);if(usb.fd<0)throw std::runtime_error("USB fd duplication failed");
  libusb_init_option option{};option.option=LIBUSB_OPTION_NO_DEVICE_DISCOVERY;option.value.ival=1;
  require_usb(libusb_init_context(&usb.ctx,&option,1),"libusb init");
@@ -41,6 +39,13 @@ std::vector<Bytes> scan(int fd,int vid,int pid,int channel){
  if(desc.idVendor!=vid||desc.idProduct!=pid)throw std::runtime_error("USB identity mismatch");
  // No auto-detach or USB reset: fail safely if interface 0 is already in use.
  require_usb(libusb_claim_interface(usb.handle,0),"USB interface claim");usb.claimed=true;
+}
+std::vector<Bytes> scan(int fd,int vid,int pid,int channel){
+ std::unique_lock<std::mutex> one(radio_session,std::try_to_lock);
+ if(!one.owns_lock())throw std::runtime_error("Another USB radio session is active");
+ if(fd<0||!allowed(vid,pid)||channel<1||channel>11)throw std::runtime_error("Invalid adapter or channel");
+ UsbSession usb;
+ open_usb(usb,fd,vid,pid);
  auto logger=std::make_shared<Logger>();WiFiDriver driver(logger);
  auto radio=driver.CreateRadio(usb.handle,usb.ctx);
  if(!radio)throw std::runtime_error("Devourer rejected the adapter");
@@ -102,5 +107,39 @@ Java_com_euy_wifi_NativeRadio_nativeScan(JNIEnv* env,jclass,jint fd,jint vid,jin
    std::string message=e.what();for(char& c:message)if(static_cast<unsigned char>(c)>127)c='?';
    jclass ex=env->FindClass("java/lang/IllegalStateException");if(ex)env->ThrowNew(ex,message.c_str());
  }catch(...){jclass ex=env->FindClass("java/lang/IllegalStateException");if(ex)env->ThrowNew(ex,"Native radio failed");}
+ return nullptr;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_euy_wifi_NativeRadio_nativeJoin(JNIEnv* env,jclass,jint fd,jint vid,jint pid,jint channel,
+                                       jbyteArray ssid,jbyteArray bssid,jbyteArray password){
+ try{
+   std::unique_lock<std::mutex> one(radio_session,std::try_to_lock);
+   if(!one.owns_lock())throw std::runtime_error("Another USB radio session is active");
+   if(fd<0||!allowed(vid,pid)||channel<1||channel>11)throw std::runtime_error("Invalid adapter or channel");
+   if(!ssid||!bssid||!password)throw std::runtime_error("Missing station parameters");
+   jsize sl=env->GetArrayLength(ssid),bl=env->GetArrayLength(bssid),pl=env->GetArrayLength(password);
+   if(sl<1||sl>32||bl!=6||pl<8||pl>63)throw std::runtime_error("Invalid station parameters");
+   wifi_euy::Secret<64> pass; std::array<uint8_t,6> mac{};std::string name(sl,'\0');
+   env->GetByteArrayRegion(ssid,0,sl,reinterpret_cast<jbyte*>(name.data()));
+   env->GetByteArrayRegion(bssid,0,6,reinterpret_cast<jbyte*>(mac.data()));
+   env->GetByteArrayRegion(password,0,pl,reinterpret_cast<jbyte*>(pass.bytes.data()));
+   if(env->ExceptionCheck())return nullptr;
+   if(name.find('\0')!=std::string::npos||(mac[0]&1)!=0||
+      std::all_of(mac.begin(),mac.end(),[](uint8_t x){return x==0;}))throw std::runtime_error("Invalid SSID or BSSID");
+   for(int i=0;i<pl;++i)if(pass.bytes[i]<32||pass.bytes[i]>126)throw std::runtime_error("WPA2 passphrase must be printable ASCII");
+   UsbSession usb;open_usb(usb,fd,vid,pid);
+   auto logger=std::make_shared<Logger>();WiFiDriver driver(logger);
+   devourer::DeviceConfig cfg;cfg.rx.enable_with_tx=true;cfg.tx.retry_limit=7;
+   auto radio=driver.CreateRadio(usb.handle,usb.ctx,nullptr,cfg);
+   if(!radio)throw std::runtime_error("Driver rejected adapter");
+   if(!radio->GetAdapterCaps().station_mode_ok)throw std::runtime_error("Station capability not reported; refusing to transmit");
+   auto result=wifi_euy::join_test(*radio,static_cast<uint8_t>(channel),name,mac,
+                      reinterpret_cast<const char*>(pass.bytes.data()));
+   return env->NewStringUTF(result.c_str());
+ }catch(const std::exception& e){
+   std::string message=e.what();for(char& c:message)if(static_cast<unsigned char>(c)>127)c='?';
+   jclass ex=env->FindClass("java/lang/IllegalStateException");if(ex)env->ThrowNew(ex,message.c_str());
+ }catch(...){jclass ex=env->FindClass("java/lang/IllegalStateException");if(ex)env->ThrowNew(ex,"Native station test failed");}
  return nullptr;
 }

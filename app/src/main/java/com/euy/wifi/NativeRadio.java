@@ -12,7 +12,7 @@ final class NativeRadio {
  static boolean available(){return AVAILABLE;}
  static boolean supports(UsbDevice d){
   String id=Chipset.id(d.getVendorId(),d.getProductId());
-  return id.equals("2357:0120")||id.equals("2357:012d")||id.equals("0bda:b812")||id.equals("0bda:b82c");
+  return id.equals("2357:012d")||id.equals("0bda:b812")||id.equals("0bda:b82c");
  }
  static String scan(UsbManager manager,UsbDevice d,int channel){
   if(!AVAILABLE)throw new IllegalStateException("Radio lab not built");
@@ -30,4 +30,14 @@ final class NativeRadio {
   }finally{connection.close();}
  }
  private static native byte[][] nativeScan(int fd,int vid,int pid,int channel);
+
+ static String join(UsbManager manager,UsbDevice d,int channel,byte[] ssid,byte[] bssid,byte[] password){
+  if(!AVAILABLE||!supports(d)||channel<1||channel>11)throw new IllegalStateException("Unsupported adapter or radio lab");
+  if(!manager.hasPermission(d))throw new SecurityException("USB permission missing");
+  UsbDeviceConnection c=manager.openDevice(d);
+  if(c==null)throw new IllegalStateException("Cannot open USB device");
+  try{return nativeJoin(c.getFileDescriptor(),d.getVendorId(),d.getProductId(),channel,ssid,bssid,password);}
+  finally{c.close();}
+ }
+ private static native String nativeJoin(int fd,int vid,int pid,int channel,byte[] ssid,byte[] bssid,byte[] password);
 }

@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Single, explicit infrastructure WPA2 association attempt; no IP data plane.
+// Reuses Devourer's StationSm and BssTable, not its privileged Linux TAP.
+#include "station_lab.h"
+#include "RxPacket.h"
+#include "RadiotapBuilder.h"
+#include "sta/BssTable.h"
+#include "sta/StationSm.h"
+#include <atomic>
+#include <chrono>
+#include <deque>
+#include <exception>
+#include <fcntl.h>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <unistd.h>
+#include <cerrno>
+namespace wifi_euy {
+namespace {
+using namespace devourer::sta;
+using Clock=std::chrono::steady_clock;
+using Frame=std::vector<uint8_t>;
+void random_nonce(Secret<32>& nonce){
+ int fd=open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(fd<0)throw std::runtime_error("OS entropy unavailable");
+ size_t pos=0;while(pos<nonce.bytes.size()){
+  ssize_t n=read(fd,nonce.bytes.data()+pos,nonce.bytes.size()-pos);
+  if(n<0&&errno==EINTR)continue;if(n<=0){close(fd);throw std::runtime_error("OS entropy read failed");}
+  pos+=static_cast<size_t>(n);
+ }close(fd);
+}
+struct RxQueue {
+ std::mutex mu;std::deque<Frame> frames;std::atomic<unsigned> drops{0};std::atomic<bool> ended{false},fault{false};
+};
+class RxWorker {
+ IRadio& r;RxQueue& q;std::thread thread;
+public:
+ RxWorker(IRadio& radio,RxQueue& queue,const std::array<uint8_t,6>& target,const std::array<uint8_t,6>& own):r(radio),q(queue),thread([&,target,own]{
+  try{r.StartRxLoop([&](const Packet& p){
+    if(p.RxAtrib.crc_err||p.RxAtrib.icv_err||p.RxAtrib.pkt_rpt_type!=RX_PACKET_TYPE::NORMAL_RX)return;
+    size_t n=p.Data.size();if(p.RxAtrib.fcs_present){if(n<4)return;n-=4;}
+    if(n<24||n>2304)return;
+    const uint8_t* f=p.Data.data();
+    if(std::memcmp(f+10,target.data(),6)!=0)return;
+    if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(n<36)return;}
+    else if(std::memcmp(f+4,own.data(),6)!=0)return;
+    else if(f[0]!=kFcAuth&&f[0]!=kFcAssocResp&&f[0]!=kFcDeauth&&f[0]!=kFcDisassoc){
+      // Only unprotected EAPOL in the initial handshake, never other payload.
+      if((f[0]!=kFcData&&!is_qos_data(f[0]))||(f[1]&kFcProtected))return;
+      size_t h=data_hdr_len(f[0],f[1]);
+      if(n<h+8||!is_ethertype_snap(f+h,n-h)||f[h+6]!=0x88||f[h+7]!=0x8e)return;
+    }
+    std::lock_guard<std::mutex> lock(q.mu);
+    if(q.frames.size()<128)q.frames.emplace_back(f,f+n);else q.drops++;
+   });}catch(...){q.fault=true;}q.ended=true;
+ }){}
+ void stop(){
+  while(!q.ended.load()){
+   try{r.StopRxLoop();}catch(...){q.fault=true;}
+   std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  if(thread.joinable())thread.join();
+ }
+ ~RxWorker(){stop();}
+ RxWorker(const RxWorker&)=delete;
+};
+struct Identity {
+ IRadio& radio;bool attempted=false;
+ bool clear(){if(!attempted)return true;attempted=false;try{return radio.ClearStationIdentity();}catch(...){return false;}}
+ ~Identity(){clear();}
+};
+}
+std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
+                      const std::array<uint8_t,6>& target,const char* password){
+ if(channel<1||channel>11||!radio.GetAdapterCaps().station_mode_ok)throw std::runtime_error("Station mode refused");
+ radio.InitWrite(SelectedChannel{channel,0,CHANNEL_WIDTH_20});
+ std::array<uint8_t,6> own{};
+ if(!radio.GetPermanentMacAddress(own.data()))throw std::runtime_error("Adapter MAC unavailable");
+ StationCrypto crypto;StationSm sm;BssTable table;table.set_wanted(ssid);
+ if(!sm.configure(crypto,ssid,password,own.data()))throw std::runtime_error("WPA2 configuration refused");
+ Secret<32> nonce;random_nonce(nonce);
+ auto rt=devourer::build_stream_radiotap(devourer::parse_tx_mode_str("6M"),false);
+ SeqCounter seq;RxQueue queue;
+ Identity arm{radio};RxWorker rx(radio,queue,target,own);
+ const auto start=Clock::now();auto now=[&](){return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());};
+ unsigned sent=0,send_fail=0,heard=0;bool joined=false,keyed=false,m4_submitted=false;
+ auto drain=[&](){
+  Frame mpdu;
+  while(sm.pop_tx(&mpdu)){
+   assign_seq(mpdu,seq.next());
+   Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
+   if(!radio.send_packet(air.data(),air.size())){++send_fail;continue;}
+   ++sent;
+   if(sm.keyed())m4_submitted=true;
+  }
+ };
+ std::string outcome="BSS not observed or unsupported WPA2 parameters";unsigned status=0,reason=0;
+ try{
+  uint32_t keyed_at=0;
+  while(now()<9000&&!queue.ended.load()){
+   std::deque<Frame> batch;{std::lock_guard<std::mutex> lk(queue.mu);batch.swap(queue.frames);}
+   for(auto& f:batch){
+    if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(table.observe(f.data(),f.size(),-50,channel,now()))++heard;}
+    if(joined)sm.on_rx(f.data(),f.size(),now());
+   }
+   if(!joined){
+    const BssEntry* b=table.find(target.data());
+    if(b&&b->info.ssid==ssid&&b->info.channel==channel&&bss_is_wpa2_psk(b->info)){
+     arm.attempted=true;
+     devourer::MacAddr sta{own},ap{target};
+     if(!radio.SetStationIdentity(sta,ap)){outcome="Station identity refused";break;}
+     if(!sm.join(*b,nonce.bytes.data(),now())){outcome="Station join refused";break;}
+     joined=true;
+    }
+   }
+   if(joined){
+    sm.tick(now());drain();
+    if(sm.keyed()&&m4_submitted){if(!keyed){keyed=true;keyed_at=now();}if(now()-keyed_at>=350){outcome="Local WPA2 key installed; final frame submitted (AP confirmation not measured)";break;}}
+    if(sm.state()==StationSm::State::Failed){outcome="Station protocol failed";break;}
+    if(now()>=8500)outcome="WPA2 test timed out";
+   }
+   std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  status=sm.status();reason=static_cast<unsigned>(sm.fail_reason());
+  if(queue.fault.load())outcome="Radio RX error";
+  else if(queue.ended.load())outcome="Radio RX ended";
+ }catch(...){outcome="Station test I/O or protocol error";}
+ // Leave only the AP we explicitly joined. Close RX before clearing identity.
+ bool leave_ok=true;
+ if(joined)try{sm.leave();drain();}catch(...){leave_ok=false;}
+ rx.stop();
+ const bool restored=arm.clear();
+ if(!restored||!leave_ok||queue.fault.load())outcome="Radio cleanup or RX fault; unplug adapter and retest";
+ return outcome+"\nAP beacons: "+std::to_string(heard)+"\nTX accepted: "+std::to_string(sent)+
+   "\nTX rejected: "+std::to_string(send_fail)+"\nRX queue drops: "+std::to_string(queue.drops.load())+
+   "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
+   "\nIdentity restored: "+(restored?"yes":"NO")+
+   "\nTest ended. No DHCP, VPN, Internet, or persistent association.";
+}
+}

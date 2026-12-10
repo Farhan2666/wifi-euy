@@ -17,3 +17,7 @@ fetch() {
 }
 fetch libusb https://github.com/libusb/libusb.git 15a7ebb4d426c5ce196684347d2b7cafad862626
 fetch devourer https://github.com/OpenIPC/devourer.git ae18ffe12653ba88b12427f1c162c457606a4bef
+fetch mbedtls https://github.com/Mbed-TLS/mbedtls.git 82e69999f91126589a28b70dd75b69fbcabe2711
+# The framework gitlink is pinned by the parent commit.
+git -C .radio-deps/mbedtls submodule update --init --depth=1 framework
+[[ -z "$(git -C .radio-deps/mbedtls status --porcelain)" ]]

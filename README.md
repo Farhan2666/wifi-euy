@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.2.0-alpha | USB diagnostics + opt-in passive radio lab, not an internet connection app.**
+**v0.3.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
 
 Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on stock Android without root. No ESP32, firmware modification, server, or subscription.
 
@@ -14,7 +14,7 @@ Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on s
 
 ## Radio lab (source-only)
 
-See [native integration and pinned station-mode research](docs/radio-lab.md). A local opt-in ARM64 build uses Devourer via JNI/libusb for a passive scan; the default APK remains diagnostic-only. RTL8822BU/RTL8812BU is the new priority for station-mode testing. No Android radio/hardware test yet.
+See [native integration and pinned station-mode research](docs/radio-lab.md). A local opt-in ARM64 build uses Devourer via JNI/libusb for a passive scan; the default APK remains diagnostic-only. RTL8822BU/RTL8812BU is the new priority for station-mode testing. See [WPA2 station lab](docs/station-lab.md) for the new scoped association experiment. Native support is currently limited to RTL8822B family. No Android radio/hardware test yet.
 
 ## Build and test
 
@@ -38,4 +38,4 @@ GitHub Actions workflow also runs these tests and builds/uploads a debug APK art
 
 ## Remaining engineering milestones
 
-See [technical plan](docs/architecture.md) and [upstream resources](docs/resources.md). The native passive scan integration is experimental and unverified on hardware. Android station mode, WPA2 handshake, DHCP, network bridge and VPN forwarding are not implemented yet. The project is independent from Mirror Euy.
+See [technical plan](docs/architecture.md) and [upstream resources](docs/resources.md). The native passive scan integration is experimental and unverified on hardware. The WPA2 association experiment is implemented but unverified. Protected traffic forwarding, DHCP, network bridge and VPN remain unimplemented. The project is independent from Mirror Euy.

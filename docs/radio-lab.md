@@ -52,3 +52,6 @@ VpnService TUN, not a port of that privileged TAP code.
 4. Implement Ethernet/IPv4 bridge, DHCP/ARP/DNS and audited IP/TUN path,
    with IPv6 treatment. Validate HTTPS with internal WiFi and cellular off.
 5. Teardown/reconnect, throughput, thermals, release license review.
+
+## v0.3 update
+See station-lab.md. The radio lab now excludes Jaguar1 because its NDK 27 build failed on jthread/stop_token; T2U Plus is diagnostic-only. The native station lab uses the pinned Mbed TLS source.

@@ -6,6 +6,7 @@ on:
       - 'app/src/main/java/**'
       - 'app/build.gradle'
       - 'scripts/fetch-radio-deps.sh'
+      - 'tests/native/**'
       - '.github/workflows/radio-lab.yml'
   workflow_dispatch:
 permissions:
@@ -31,6 +32,11 @@ jobs:
         run: |
           cmake --build /tmp/dvr-host --target Dot11Selftest BssTableSelftest SupplicantSelftest StationSmSelftest CcmpSelftest -j 2
           ctest --test-dir /tmp/dvr-host --output-on-failure --no-tests=error -R '^(dot11_frames|bss_table|supplicant|station_sm|ccmp_framing)$'
+      - name: Test Android crypto provider on host
+        run: |
+          cmake -S tests/native -B /tmp/euy-crypto -G Ninja
+          cmake --build /tmp/euy-crypto --target crypto_vectors -j 2
+          ctest --test-dir /tmp/euy-crypto --output-on-failure --no-tests=error
   android-radio:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

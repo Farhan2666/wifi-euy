@@ -31,18 +31,54 @@ public final class MainActivity extends Activity {
  private TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);t.setPadding(0,dp(5),0,dp(5));return t;}
  private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
  private void makeUi(){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(18),dp(22),dp(24));scroll.addView(root);setContentView(scroll);
- root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.2.0-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. Tanpa root.",16,INK,false));
- status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
+ root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.3.0-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. Tanpa root.",16,INK,false));
+ status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif dan uji WPA2 melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
  root.addView(text("Hasil diagnostik",20,INK,true));report=text("Belum ada pengujian.",14,INK,false);report.setTypeface(android.graphics.Typeface.MONOSPACE);report.setTextIsSelectable(true);root.addView(report);
  root.addView(button("Salin hasil diagnostik",()->{android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("WiFi Euy diagnostic",report.getText()));Toast.makeText(this,"Hasil disalin",Toast.LENGTH_SHORT).show();}));
- root.addView(text("Build diagnostik hanya menguji USB. Build radio lab menambahkan scan pasif; belum ada autentikasi, DHCP, VPN, atau internet.",14,INK,false));}
+ root.addView(text("Build radio lab: scan pasif dan uji WPA2 sementara pada router milik sendiri. Belum DHCP, VPN, atau internet.",14,INK,false));}
  private void setBusy(boolean b){busy=b;refresh.setEnabled(!b);channelPicker.setEnabled(!b&&NativeRadio.available());for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(!b);}
  private void render(){Map<String,UsbDevice> devices=manager.getDeviceList();names=new HashSet<>(devices.keySet());list.removeAllViews();boolean host=getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST);
  if(!busy)status.setText(!host?"USB host tidak dilaporkan sistem.":devices.isEmpty()?"Belum ada USB terdeteksi. Colok adapter via OTG.":devices.size()+" perangkat USB terdeteksi.");
- List<UsbDevice> sorted=new ArrayList<>(devices.values());Collections.sort(sorted,(a,b)->a.getDeviceName().compareTo(b.getDeviceName()));for(UsbDevice d:sorted){Button b=button(Chipset.id(d.getVendorId(),d.getProductId())+" | "+Chipset.identify(d.getVendorId(),d.getProductId()).label+"\nUji akses USB",()->request(d,0));b.setEnabled(!busy);list.addView(b);if(NativeRadio.available()&&NativeRadio.supports(d)){Button s=button("Scan pasif via USB (lab)",()->request(d,channelPicker.getSelectedItemPosition()+1));s.setEnabled(!busy);list.addView(s);}}}
+ List<UsbDevice> sorted=new ArrayList<>(devices.values());Collections.sort(sorted,(a,b)->a.getDeviceName().compareTo(b.getDeviceName()));for(UsbDevice d:sorted){Button b=button(Chipset.id(d.getVendorId(),d.getProductId())+" | "+Chipset.identify(d.getVendorId(),d.getProductId()).label+"\nUji akses USB",()->request(d,0));b.setEnabled(!busy);list.addView(b);if(NativeRadio.available()&&NativeRadio.supports(d)){Button s=button("Scan pasif via USB (lab)",()->request(d,channelPicker.getSelectedItemPosition()+1));s.setEnabled(!busy);list.addView(s);Button j=button("Uji autentikasi WPA2 (lab)",()->request(d,-(channelPicker.getSelectedItemPosition()+1)));j.setEnabled(!busy);list.addView(j);}}}
  private void clearRequest(){pendingChannel=0;pending=null;token=null;if(permissionIntent!=null){permissionIntent.cancel();permissionIntent=null;}}
  private void request(UsbDevice d,int channel){if(busy||!manager.getDeviceList().containsKey(d.getDeviceName()))return;setBusy(true);status.setText("Memeriksa akses adapter...");if(manager.hasPermission(d)){startProbe(d,channel);return;}pending=d.getDeviceName();pendingChannel=channel;
  try{token=UUID.randomUUID().toString();final String expected=token;Intent callback=new Intent(ACTION).setPackage(getPackageName()).putExtra("token",token);permissionIntent=PendingIntent.getBroadcast(this,++requestCode,callback,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT);manager.requestPermission(d,permissionIntent);handler.postDelayed(()->{if(expected.equals(token)){clearRequest();setBusy(false);status.setText("Waktu izin habis. Coba lagi.");}},60000);}
  catch(RuntimeException e){clearRequest();setBusy(false);status.setText("Permintaan izin gagal: "+e.getClass().getSimpleName());}}
- private void startProbe(UsbDevice d,int channel){setBusy(true);status.setText(channel==0?"Menguji descriptor dan akses USB...":"Inisialisasi radio dan scan pasif channel "+channel+"...");worker.execute(()->{String result;try{result=channel==0?UsbProbe.inspect(manager,d):NativeRadio.scan(manager,d,channel);}catch(RuntimeException e){result="Pengujian gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}final String output=result;handler.post(()->{if(destroyed)return;report.setText(output);setBusy(false);render();status.setText("Uji selesai. Periksa hasil; internet belum aktif.");});});}
+ private void startProbe(UsbDevice d,int channel){if(channel<0){joinDialog(d,-channel);return;}setBusy(true);status.setText(channel==0?"Menguji descriptor dan akses USB...":"Inisialisasi radio dan scan pasif channel "+channel+"...");worker.execute(()->{String result;try{result=channel==0?UsbProbe.inspect(manager,d):NativeRadio.scan(manager,d,channel);}catch(RuntimeException e){result="Pengujian gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}final String output=result;handler.post(()->{if(destroyed)return;report.setText(output);setBusy(false);render();status.setText("Uji selesai. Periksa hasil; internet belum aktif.");});});}
+
+ private void joinDialog(UsbDevice d,int channel){
+  setBusy(true);
+  LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);form.setPadding(dp(20),dp(8),dp(20),0);
+  EditText ssid=new EditText(this);ssid.setHint("SSID (nama WiFi)");ssid.setSingleLine(true);ssid.setSaveEnabled(false);form.addView(ssid);
+  EditText bssid=new EditText(this);bssid.setHint("BSSID, contoh 00:11:22:33:44:55");bssid.setSingleLine(true);bssid.setSaveEnabled(false);form.addView(bssid);
+  EditText secret=new EditText(this);secret.setHint("Password WPA2 (8–63 ASCII)");secret.setSingleLine(true);
+  secret.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);secret.setSaveEnabled(false);
+  secret.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(63)});
+  if(Build.VERSION.SDK_INT>=26)secret.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+  form.addView(secret);
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Uji WPA2 · channel "+channel)
+   .setMessage("Hanya jaringan yang kamu miliki atau diizinkan. Masukkan BSSID dari hasil scan pada channel yang sama. Uji akan menutup koneksi setelah handshake; internet tidak dialihkan.")
+   .setView(form).setNegativeButton("Batal",(x,y)->{}).setPositiveButton("Uji",null).create();
+  final boolean[] submitted={false};
+  dialog.setOnDismissListener(x->{secret.getText().clear();if(!submitted[0])setBusy(false);});
+  dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+   byte[] pass=null;
+   try{
+    byte[] name=ssid.getText().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    byte[] target=com.euy.wifi.core.StationInput.bssid(bssid.getText().toString());
+    pass=com.euy.wifi.core.StationInput.password(secret.getText());
+    com.euy.wifi.core.StationInput.validateSsid(name);
+    final byte[] credentials=pass;
+    submitted[0]=true;dialog.dismiss();status.setText("Uji autentikasi WPA2 via USB…");
+    try{worker.execute(()->{
+     String result;
+     try{result=NativeRadio.join(manager,d,channel,name,target,credentials);}
+     catch(RuntimeException|LinkageError e){result="Uji WPA2 gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}
+     finally{Arrays.fill(credentials,(byte)0);}
+     final String output=result;handler.post(()->{if(destroyed)return;report.setText(output);setBusy(false);render();status.setText("Uji WPA2 selesai. Internet belum aktif.");});
+    });}catch(RuntimeException e){Arrays.fill(credentials,(byte)0);setBusy(false);status.setText("Uji dibatalkan.");}
+   }catch(IllegalArgumentException e){if(pass!=null)Arrays.fill(pass,(byte)0);secret.setError(e.getMessage());}
+  }));
+  dialog.show();
+ }
 }
