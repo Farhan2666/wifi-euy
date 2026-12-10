@@ -237,14 +237,43 @@ public final class Mt7601PostBoot {
   /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
   void armResponses()throws IOException;
  }
- public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY}
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES}
  public static final class Failure extends IOException {
   public final Stage stage;public final boolean deviceMayHaveChanged;
   Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
  }
  public static final class Result {
   public final int macPairs,bbpPairs,bbpVersion;
-  Result(int m,int b,int v){macPairs=m;bbpPairs=b;bbpVersion=v;}
+  private final Session session;
+  private final Mt7601Mcu.CommandSession commands;
+  private final long asic,revision;
+  private boolean attemptedRf;
+  Result(int m,int b,int v,Session s,Mt7601Mcu.CommandSession c,long a,long rev){
+   macPairs=m;bbpPairs=b;bbpVersion=v;session=s;commands=c;asic=a;revision=rev;
+  }
+  /**
+   * Synthetic continuation using the same armed MCU command session.
+   * The Android bench port still rejects RF CSR and RF commands.
+   * No current app caller. Does not enable MAC, set channel power, calibrate
+   * or select an operating channel; it stops before the calibration stage.
+   */
+  public synchronized Mt7601RfPlan.Plan prepareRfTables(Mt7601Efuse.Profile ee,int channel,int localMask,boolean reference40MHz)throws Failure{
+   Session s=session;s.stage=Stage.RF_TABLES;s.changed=false;
+   try{
+    if(attemptedRf||commands.failed())throw new IOException("RF preparation requires a fresh prepared session");
+    attemptedRf=true;
+    s.identity(asic,revision);
+    Mt7601RfPlan.Plan plan=Mt7601RfPlan.create(ee,channel,localMask,reference40MHz,s.read(0x13b0));
+    // phy.c: RF bank 0 reg 12 receives EEPROM oscillator trim first.
+    s.waitBits(0x500,0x80000000L,0,20);
+    s.write(0x500,0xc0000c00L|plan.frequencyTrim);
+    s.waitBits(0x500,0x80000000L,0,20);
+    // The three pinned RF banks follow in order; no automatic retries.
+    for(byte[][] table:plan.initialBatches())commands.executeBatch(12,table);
+    s.identity(asic,revision);
+    return plan;
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
  }
  private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
  // Keep duplicate register writes and indexed BBP ordering intact.
@@ -378,7 +407,7 @@ public final class Mt7601PostBoot {
    // No autonomous beacon transmission during lab setup.
    s.write(0x1114,s.read(0x1114)&~0x1f0000L);
    s.stage=Stage.VERIFY;s.identity(asic,macRevision);
-   return new Result((MAC_COMMON_VALS.length+MAC_CHIP_VALS.length)/2,(BBP_COMMON_VALS.length+BBP_CHIP_VALS.length)/2,version);
+   return new Result((MAC_COMMON_VALS.length+MAC_CHIP_VALS.length)/2,(BBP_COMMON_VALS.length+BBP_CHIP_VALS.length)/2,version,s,commands,asic,macRevision);
   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
  }
 }

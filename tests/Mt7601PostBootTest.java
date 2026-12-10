@@ -11,7 +11,8 @@ public final class Mt7601PostBootTest {
   final List<Integer> bbpAddresses=new ArrayList<>(),bbpValues=new ArrayList<>(),cmdSeq=new ArrayList<>();
   final List<Integer> commands=new ArrayList<>();
   int controls,writes,sent,received,seq,arms;
-  boolean cancel,noBbp,shortCommand,missingAck,wrongIdentity,active,failArm;
+  boolean cancel,noBbp,shortCommand,missingAck,wrongIdentity,active,failArm,allowRf,stuckRf;
+  int rfTrim=-1;final List<Integer> rfAddresses=new ArrayList<>();
   Fake(){regs.put(0,0x76010001L);regs.put(0x1000,0x76010500L);regs.put(0x730,1L);regs.put(0x80,3L);regs.put(0x20,0xc00000L);regs.put(0x1114,0x1f0000L);}
   long get(int r){return regs.getOrDefault(r,0L);}
   public int control(int t,int q,int v,int i,byte[] b,int ms){
@@ -23,6 +24,11 @@ public final class Mt7601PostBootTest {
     long val=(get(base)&~(65535L<<shift))|((long)v<<shift);
     regs.put(base,val);
     if((i&2)!=0&&base==0x101c&&(val&0x20000)!=0)regs.put(base,noBbp?0L:0x12L);
+    if((i&2)!=0&&base==0x500){
+     if(!allowRf||(val&0xffffff00L)!=0xc0000c00L)throw new AssertionError("unexpected RF CSR");
+     rfTrim=(int)(val&255);
+     if(!stuckRf)regs.put(base,val&0x7fffffffL);
+    }
     if(base==0x1004&&(val&12)!=0)throw new AssertionError("RF MAC enable");
     return 0;
    }
@@ -37,7 +43,8 @@ public final class Mt7601PostBootTest {
    long h=u32(b,0);int len=(int)(h&65535),cmd=(int)((h>>>20)&127);
    seq=(int)((h>>>16)&15);sent++;commands.add(cmd);cmdSeq.add(seq);
    if(b.length!=len+8||len>192||u32(b,b.length-4)!=0)throw new AssertionError("MCU framing");
-   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len)))throw new AssertionError("bench command guard rejected pinned setup");
+   boolean rf=cmd==12&&len>=8&&(u32(b,4)&0x80000000L)!=0;
+   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&rf))throw new AssertionError("bench command guard rejected pinned setup");
    if(shortCommand)return b.length-1;
    if(cmd==1){if(seq!=0||u32(b,4)!=1||u32(b,8)!=1||arms!=0)throw new AssertionError("Q_SELECT");}
    else if(arms!=1)throw new AssertionError("not armed");
@@ -47,6 +54,7 @@ public final class Mt7601PostBootTest {
      mem.put(a,v);
      if(a>=0x40000000&&a<=0x400000ff){bbpAddresses.add(a-0x40000000);bbpValues.add((int)v);}
      else if(a>=0x410000&&a<=0x41ffff)regs.put(a-0x410000,v);
+     else if(allowRf&&(a&0xfff0ffc0)==0x80000000)rfAddresses.add(a);
      else throw new AssertionError("bad register");
     }
    }else if(cmd==8){
@@ -64,6 +72,12 @@ public final class Mt7601PostBootTest {
  interface Io{void call()throws IOException;}
  static void fail(Io fn,Mt7601PostBoot.Stage s,boolean changed,String label)throws Exception{
   try{fn.call();throw new AssertionError(label);}catch(Mt7601PostBoot.Failure e){check(e.stage==s&&e.deviceMayHaveChanged==changed,label);}
+ }
+ static byte[] calibration(){
+  byte[] e=new byte[256];e[0]=1;e[1]=0x76;e[3]=13;e[4]=2;e[9]=5;
+  e[0x34]=0x11;e[0x39]=1;e[0x3a]=20;e[0x44]=5;e[0xd1]=10;
+  Arrays.fill(e,0x52,0x52+14,(byte)6);e[0xde]=0x3f;e[0xdf]=2;
+  return e;
  }
  public static void main(String[] args)throws Exception{
   Fake f=new Fake();Mt7601PostBoot.Result x=run(f,512);
@@ -92,6 +106,26 @@ public final class Mt7601PostBootTest {
   Fake timeout=new Fake();timeout.missingAck=true;fail(()->run(timeout,512),Mt7601PostBoot.Stage.MAC,true,"MAC batch missing ACK");check(timeout.received==5&&timeout.bbpAddresses.isEmpty(),"no BBP setup after failed MAC table");
   Fake bbp=new Fake();bbp.noBbp=true;fail(()->run(bbp,512),Mt7601PostBoot.Stage.BBP,true,"invalid BBP revision");check(bbp.bbpAddresses.isEmpty(),"no blind BBP writes");
   Fake stop=new Fake();stop.cancel=true;fail(()->run(stop,512),Mt7601PostBoot.Stage.IDENTITY,false,"cancelled");check(stop.controls==0,"cancel no transfers");
+  byte[] e=calibration();Mt7601Efuse.Profile profile=Mt7601Efuse.parse(e);
+  Fake rf=new Fake();Mt7601PostBoot.Result setup=run(rf,512);rf.allowRf=true;rf.regs.put(0x13b0,0x00200000L);
+  Mt7601RfPlan.Plan plan=setup.prepareRfTables(profile,6,0x7ff,true);
+  check(rf.rfTrim==20&&rf.rfAddresses.size()==163&&plan.initialTablePairs==163,"EEPROM trim and all RF banks");
+  check(rf.rfAddresses.get(0)==0x80000000&&rf.rfAddresses.contains(0x80040000)&&rf.rfAddresses.contains(0x80050000),"RF bank order");
+  check(rf.arms==1&&rf.received==10&&rf.cmdSeq.get(rf.cmdSeq.size()-1)==10,"same MCU session sequence through RF tables");
+  check(rf.get(0x1004)==0&&rf.get(0x13b0)==0x00200000L,"no MAC enable or channel power write");
+  check(plan.channel==6&&plan.frequencyMHz==2437&&Arrays.equals(plan.frequencyRegisters(),new int[]{0xec,0xee,8,0x51}),"channel 6 future frequency plan");
+  check(plan.rateOffsets()[0]==-1&&plan.rateOffsets()[1]==2&&plan.temperatureDelta(12)==78,"signed calibration data");
+  fail(()->setup.prepareRfTables(profile,6,0x7ff,true),Mt7601PostBoot.Stage.RF_TABLES,false,"RF tables cannot be replayed");
+  Fake blocked=new Fake();Mt7601PostBoot.Result prep=run(blocked,512);int before=blocked.writes;
+  blocked.regs.put(0x13b0,0x00200000L);
+  fail(()->prep.prepareRfTables(profile,6,1,true),Mt7601PostBoot.Stage.RF_TABLES,false,"local restriction before RF output");
+  check(blocked.writes==before&&blocked.rfAddresses.isEmpty(),"invalid channel does not write");
+  Fake stuck=new Fake();Mt7601PostBoot.Result st=run(stuck,512);stuck.allowRf=true;stuck.stuckRf=true;stuck.regs.put(0x13b0,0x00200000L);
+  fail(()->st.prepareRfTables(profile,6,0x7ff,true),Mt7601PostBoot.Stage.RF_TABLES,true,"RF CSR busy timeout");
+  check(stuck.rfAddresses.isEmpty(),"no tables after stuck RF CSR");
+  Fake noAck=new Fake();Mt7601PostBoot.Result na=run(noAck,512);noAck.allowRf=true;noAck.missingAck=true;noAck.regs.put(0x13b0,0x00200000L);
+  fail(()->na.prepareRfTables(profile,6,0x7ff,true),Mt7601PostBoot.Stage.RF_TABLES,true,"RF command timeout");
+  check(!noAck.rfAddresses.contains(0x80040000),"later RF bank not sent after failed first table");
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }

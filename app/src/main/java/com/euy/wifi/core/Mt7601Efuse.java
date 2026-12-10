@@ -108,9 +108,11 @@ public final class Mt7601Efuse {
  public static final class Profile {
   public final int chipId,eepromVersion,faeVersion,region,rxPaths,txPaths,frequencyTrim;
   public final boolean validMac,tssi,externalLna;
+  final Mt7601RfPlan.Inputs rfInputs;
   private final int[] channels;
   private final List<String> warnings;
-  private Profile(int id,int version,int fae,int reg,int rx,int tx,int freq,boolean mac,boolean tssi,boolean lna,int[] ch,List<String> w){
+  private Profile(int id,int version,int fae,int reg,int rx,int tx,int freq,boolean mac,boolean tssi,boolean lna,int[] ch,List<String> w,Mt7601RfPlan.Inputs rf){
+   rfInputs=rf;
    chipId=id;eepromVersion=version;faeVersion=fae;region=reg;rxPaths=rx;txPaths=tx;
    frequencyTrim=freq;validMac=mac;this.tssi=tssi;externalLna=lna;channels=ch.clone();warnings=java.util.Collections.unmodifiableList(new ArrayList<>(w));
   }
@@ -158,6 +160,6 @@ public final class Mt7601Efuse {
   }else{
    for(int i=0;i<14;i++)if(image[0x52+i]<0){warnings.add("Channel power calibration missing/out of range");break;}
   }
-  return new Profile(id,version,fae,region,rx,tx,freq,mac,tssi,lna,ch,warnings);
+  return new Profile(id,version,fae,region,rx,tx,freq,mac,tssi,lna,ch,warnings,new Mt7601RfPlan.Inputs(image));
  }
 }
