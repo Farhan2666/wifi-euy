@@ -1,0 +1,16 @@
+<resources>
+    <color name="euy_bg">#080D14</color>
+    <color name="euy_surface">#111A27</color>
+    <color name="euy_surface_high">#1B2939</color>
+    <color name="euy_border">#34465C</color>
+    <color name="euy_text">#EAF1F9</color>
+    <color name="euy_muted">#A6B7CC</color>
+    <color name="euy_accent">#65E5C9</color>
+    <color name="euy_action">#153B3D</color>
+    <color name="euy_action_text">#9AF4DE</color>
+    <color name="euy_danger">#402630</color>
+    <color name="euy_danger_text">#FFC0C8</color>
+    <color name="euy_disabled">#182331</color>
+    <color name="euy_disabled_text">#91A1B5</color>
+    <color name="euy_ripple">#2265E5C9</color>
+</resources>

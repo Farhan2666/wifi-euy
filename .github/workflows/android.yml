@@ -23,6 +23,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Check dark UI palette
+        run: python3 scripts/check-ui-palette.py
       - name: Test core
         run: bash scripts/test-core.sh
       - name: Build APK

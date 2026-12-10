@@ -9,6 +9,7 @@ on:
       - 'app/src/main/res/**'
       - 'scripts/fetch-radio-deps.sh'
       - 'scripts/verify-apk.py'
+      - 'scripts/check-ui-palette.py'
       - 'scripts/build-radio-local.sh'
       - 'tests/native/**'
       - 'scripts/test-core.sh'
@@ -62,6 +63,8 @@ jobs:
           gradle-version: '8.7'
       - name: Fetch locked sources
         run: bash scripts/fetch-radio-deps.sh
+      - name: Check dark UI palette
+        run: python3 scripts/check-ui-palette.py
       - name: Build ARM64 native radio lab
         run: gradle --no-daemon -PenableRadioLab=true :app:assembleDebug :app:lintDebug
       - name: Verify native APK package and ABI

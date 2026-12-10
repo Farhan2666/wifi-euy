@@ -2,7 +2,14 @@ package com.euy.wifi;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.graphics.Typeface;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.hardware.usb.*;
 import android.os.*;
 import android.widget.*;
@@ -36,34 +43,150 @@ public final class MainActivity extends Activity {
  private boolean sweepValid(){
   return lastSweep!=null&&SystemClock.elapsedRealtime()<sweepExpires&&currentDevice(sweepDevice)!=null;
  }
- private static final int TEAL=Color.rgb(8,126,120),INK=Color.rgb(20,40,47);
+ private int BG,SURFACE,SURFACE_HIGH,BORDER,INK,MUTED,TEAL,ACTION_BG,ACTION_TEXT,DANGER,DANGER_TEXT,DISABLED,DISABLED_TEXT,RIPPLE;
+ private void loadPalette(){
+  BG=getColor(R.color.euy_bg);SURFACE=getColor(R.color.euy_surface);SURFACE_HIGH=getColor(R.color.euy_surface_high);
+  BORDER=getColor(R.color.euy_border);INK=getColor(R.color.euy_text);MUTED=getColor(R.color.euy_muted);TEAL=getColor(R.color.euy_accent);
+  ACTION_BG=getColor(R.color.euy_action);ACTION_TEXT=getColor(R.color.euy_action_text);DANGER=getColor(R.color.euy_danger);
+  DANGER_TEXT=getColor(R.color.euy_danger_text);DISABLED=getColor(R.color.euy_disabled);DISABLED_TEXT=getColor(R.color.euy_disabled_text);
+  RIPPLE=getColor(R.color.euy_ripple);
+ }
  private final BroadcastReceiver receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
  if(!ACTION.equals(i.getAction())||pending==null||token==null||!token.equals(i.getStringExtra("token")))return;
  UsbDevice d=currentDevice(pendingDevice);int channel=pendingChannel;clearRequest();if(d==null){setBusy(false);status.setText("Izin ditolak atau adapter dilepas.");return;}startProbe(d,channel);
  }};
- private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());String vs=UsbVpnLab.status();boolean active=UsbVpnLab.active();if(lastSweep!=null&&(!sweepValid()||active)){clearSweep();render();}evidence.setText(UsbVpnLab.evidence());if(!vs.equals(vpnSeen)||active!=vpnWasActive){vpnSeen=vs;vpnWasActive=active;if(!busy&&!UsbVpnLab.report().isEmpty())report.setText(UsbVpnLab.report());render();}if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
- @Override public void onCreate(Bundle b){super.onCreate(b);manager=(UsbManager)getSystemService(USB_SERVICE);makeUi();IntentFilter f=new IntentFilter(ACTION);ContextCompat.registerReceiver(this,receiver,f,ContextCompat.RECEIVER_NOT_EXPORTED);render();}
+ private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());String vs=UsbVpnLab.status();boolean active=UsbVpnLab.active();if(lastSweep!=null&&(!sweepValid()||active)){clearSweep();render();}updateEvidence();if(!vs.equals(vpnSeen)||active!=vpnWasActive){vpnSeen=vs;vpnWasActive=active;if(!busy&&!UsbVpnLab.report().isEmpty())report.setText(UsbVpnLab.report());render();}if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
+ @Override public void onCreate(Bundle b){super.onCreate(b);manager=(UsbManager)getSystemService(USB_SERVICE);loadPalette();makeUi();IntentFilter f=new IntentFilter(ACTION);ContextCompat.registerReceiver(this,receiver,f,ContextCompat.RECEIVER_NOT_EXPORTED);render();}
  @Override protected void onResume(){super.onResume();handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
  @Override protected void onDestroy(){destroyed=true;if(vpnRequest!=null){vpnRequest.wipe();vpnRequest=null;}clearRequest();handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);worker.shutdownNow();super.onDestroy();}
  private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
- private TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);t.setPadding(0,dp(5),0,dp(5));return t;}
- private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
- private void makeUi(){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(18),dp(22),dp(24));scroll.addView(root);setContentView(scroll);
- LinearLayout brand=new LinearLayout(this);brand.setOrientation(LinearLayout.HORIZONTAL);brand.setGravity(android.view.Gravity.CENTER_VERTICAL);
- ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.wifi_euy_logo);logo.setScaleType(ImageView.ScaleType.FIT_CENTER);logo.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
- LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(64),dp(64));logoParams.setMarginEnd(dp(12));brand.addView(logo,logoParams);
- LinearLayout brandText=new LinearLayout(this);brandText.setOrientation(LinearLayout.VERTICAL);
- brandText.addView(text("WiFi Euy",32,INK,true));brandText.addView(text("EXTERNAL WI-FI LAB / v"+BuildConfig.VERSION_NAME,12,TEAL,true));
- brand.addView(brandText,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1));root.addView(brand);root.addView(text("Uji berbagai adapter WiFi USB melalui OTG. MT7601U / RTL8188: diagnostik. Radio eksperimental untuk kandidat RTL8822B. Tanpa root.",16,INK,false));
- status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);evidence=text("",14,TEAL,false);root.addView(evidence);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);stopVpn=button("Hentikan VPN lab",()->{UsbVpnLab.cancel(this);render();});stopVpn.setVisibility(NativeRadio.available()?android.view.View.VISIBLE:android.view.View.GONE);root.addView(stopVpn);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif dan uji WPA2 + DHCP/ARP + VPN IPv4 melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
- root.addView(text("Hasil diagnostik",20,INK,true));report=text("Belum ada pengujian.",14,INK,false);report.setTypeface(android.graphics.Typeface.MONOSPACE);report.setTextIsSelectable(true);root.addView(report);
- root.addView(button("Salin hasil diagnostik",()->{android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("WiFi Euy diagnostic",report.getText()));Toast.makeText(this,"Hasil disalin",Toast.LENGTH_SHORT).show();}));
- root.addView(text("Build radio lab: uji VPN IPv4 opsional dan sementara. Saat VPN aktif, lalu lintas dapat terputus. Internet belum terverifikasi. Matikan data seluler dan WiFi internal sebelum uji.",14,INK,false));}
- private void setBusy(boolean b){busy=b;boolean blocked=b||UsbVpnLab.active();refresh.setEnabled(!blocked);channelPicker.setEnabled(!blocked&&NativeRadio.available());stopVpn.setEnabled(UsbVpnLab.active());for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(!blocked);}
- private void render(){Map<String,UsbDevice> devices=manager.getDeviceList();names=new HashSet<>(devices.keySet());list.removeAllViews();boolean host=getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST);
- if(!busy)status.setText(UsbVpnLab.active()?UsbVpnLab.status():!host?"USB host tidak dilaporkan sistem.":devices.isEmpty()?"Belum ada USB terdeteksi. Colok adapter via OTG.":devices.size()+" perangkat USB terdeteksi.");
- List<UsbDevice> sorted=new ArrayList<>(devices.values());Collections.sort(sorted,(a,b)->a.getDeviceName().compareTo(b.getDeviceName()));for(UsbDevice d:sorted){Button b=button(Chipset.id(d.getVendorId(),d.getProductId())+" | "+Chipset.identify(d.getVendorId(),d.getProductId()).label+"\n"+Chipset.identify(d.getVendorId(),d.getProductId()).capability()+"\nUji akses USB",()->request(d,0));b.setEnabled(!busy&&!UsbVpnLab.active());list.addView(b);if(Chipset.identify(d.getVendorId(),d.getProductId())==Chipset.Profile.MT7601_LAB){Button ef=button("Uji baca EEPROM MT7601U (eksperimental)",()->confirmEfuse(d));ef.setEnabled(!busy&&!UsbVpnLab.active());list.addView(ef);}if(NativeRadio.available()&&NativeRadio.supports(d)){Button all=button("Cari WiFi USB · channel 1–11",()->request(d,SCAN_ALL));all.setEnabled(!busy&&!UsbVpnLab.active());list.addView(all);if(sweepValid()&&d.getDeviceName().equals(sweepDevice.getDeviceName())&&!lastSweep.catalog.networks.isEmpty()){Button pick=button("Pilih jaringan ("+lastSweep.catalog.networks.size()+")",()->pickNetwork(d));pick.setEnabled(!busy&&!UsbVpnLab.active());list.addView(pick);}Button s=button("Scan satu channel (lab)",()->request(d,channelPicker.getSelectedItemPosition()+1));s.setEnabled(!busy&&!UsbVpnLab.active());list.addView(s);Button j=button("Uji koneksi WPA2 + DHCP (lab)",()->request(d,-(channelPicker.getSelectedItemPosition()+1)));j.setEnabled(!busy&&!UsbVpnLab.active());list.addView(j);}}setBusy(busy);}
+ private TextView text(String s,int size,int color,boolean bold){
+  TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);
+  if(bold)t.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+  t.setLineSpacing(dp(2),1f);t.setPadding(0,dp(3),0,dp(3));return t;
+ }
+ private GradientDrawable rounded(int color,int stroke,int radius){
+  GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;
+ }
+ private LinearLayout column(){
+  LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;
+ }
+ private void addBlock(LinearLayout parent,View v,int top,int bottom){
+  LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT);
+  p.topMargin=dp(top);p.bottomMargin=dp(bottom);parent.addView(v,p);
+ }
+ private LinearLayout card(LinearLayout parent){
+  LinearLayout c=column();c.setPadding(dp(16),dp(14),dp(16),dp(14));c.setBackground(rounded(SURFACE,BORDER,18));
+  addBlock(parent,c,0,12);return c;
+ }
+ private TextView eyebrow(String s){
+  TextView t=text(s,11,TEAL,true);t.setLetterSpacing(.08f);return t;
+ }
+ private void heading(LinearLayout target,String small,String title){
+  target.addView(eyebrow(small));target.addView(text(title,20,INK,true));
+ }
+ private Button button(String s,Runnable r){return action(s,r,SURFACE_HIGH,INK);}
+ private Button primary(String s,Runnable r){return action(s,r,ACTION_BG,ACTION_TEXT);}
+ private Button action(String s,Runnable r,int fill,int fg){
+  Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextSize(14);b.setLetterSpacing(0);
+  b.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+  b.setGravity(Gravity.CENTER);b.setMinHeight(dp(48));b.setMinimumHeight(dp(48));b.setMinWidth(0);b.setMinimumWidth(0);
+  b.setStateListAnimator(null);b.setElevation(0);
+  int[][] states={new int[]{-android.R.attr.state_enabled},new int[]{}};
+  b.setTextColor(new ColorStateList(states,new int[]{DISABLED_TEXT,fg}));
+  StateListDrawable bg=new StateListDrawable();
+  bg.addState(states[0],rounded(DISABLED,BORDER,12));bg.addState(states[1],rounded(fill,BORDER,12));
+  b.setBackground(new RippleDrawable(ColorStateList.valueOf(RIPPLE),bg,null));
+  b.setPadding(dp(14),dp(11),dp(14),dp(11));b.setOnClickListener(v->r.run());return b;
+ }
+ private void updateEvidence(){
+  String value=UsbVpnLab.evidence();
+  evidence.setText(value);evidence.setVisibility(value.isEmpty()?View.GONE:View.VISIBLE);
+ }
+ private void makeUi(){
+  ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
+  LinearLayout root=column();root.setPadding(dp(18),dp(20),dp(18),dp(24));scroll.addView(root);setContentView(scroll);
+  LinearLayout brand=new LinearLayout(this);brand.setOrientation(LinearLayout.HORIZONTAL);brand.setGravity(Gravity.CENTER_VERTICAL);
+  ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.wifi_euy_logo);
+  logo.setScaleType(ImageView.ScaleType.FIT_CENTER);logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+  LinearLayout.LayoutParams logoParams=new LinearLayout.LayoutParams(dp(64),dp(64));logoParams.setMarginEnd(dp(12));brand.addView(logo,logoParams);
+  LinearLayout brandText=column();brandText.addView(text("WiFi Euy",30,INK,true));
+  brandText.addView(eyebrow("EXTERNAL WI-FI LAB"));
+  brandText.addView(text("v"+BuildConfig.VERSION_NAME,12,MUTED,false));
+  brand.addView(brandText,new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1));
+  addBlock(root,brand,0,8);
+  addBlock(root,text("WiFi eksternal melalui USB OTG. Tanpa root.",15,MUTED,false),0,16);
+  LinearLayout connection=card(root);heading(connection,"01 / STATUS","Koneksi USB");
+  status=text("Memeriksa USB host...",17,INK,true);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);addBlock(connection,status,6,4);
+  evidence=text("",13,TEAL,false);evidence.setVisibility(View.GONE);addBlock(connection,evidence,0,4);
+  refresh=primary("Segarkan daftar adapter",this::render);addBlock(connection,refresh,8,0);
+  stopVpn=action("Hentikan VPN lab",()->{UsbVpnLab.cancel(this);render();},DANGER,DANGER_TEXT);
+  stopVpn.setVisibility(View.GONE);addBlock(connection,stopVpn,8,0);
+
+  LinearLayout adapters=card(root);heading(adapters,"02 / PERANGKAT","Adapter WiFi");
+  adapters.addView(text("Hubungkan dongle dengan OTG, lalu jalankan uji akses USB.",14,MUTED,false));
+  list=column();addBlock(adapters,list,8,0);
+
+  LinearLayout radio=card(root);heading(radio,"03 / RADIO LAB",NativeRadio.available()?"Pengaturan channel":"Build diagnostik");
+  radio.addView(text(NativeRadio.available()?"Scan pasif dan uji WPA2 / DHCP / VPN IPv4 untuk adapter Realtek yang didukung. Masih eksperimental.":"Build ini untuk identifikasi dan diagnostik USB. Driver internet tidak disertakan.",14,MUTED,false));
+  channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");
+  ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);
+  ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);
+  channelPicker.setMinimumHeight(dp(48));channelPicker.setEnabled(NativeRadio.available());
+  channelPicker.setVisibility(NativeRadio.available()?View.VISIBLE:View.GONE);addBlock(radio,channelPicker,8,0);
+
+  LinearLayout log=card(root);heading(log,"04 / DIAGNOSTIK","Hasil pengujian");
+  report=text("Belum ada pengujian.",13,INK,false);report.setTypeface(Typeface.MONOSPACE);report.setTextIsSelectable(true);
+  report.setPadding(dp(12),dp(12),dp(12),dp(12));report.setBackground(rounded(BG,BORDER,12));addBlock(log,report,10,4);
+  addBlock(log,button("Salin hasil diagnostik",()->{
+   android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+   c.setPrimaryClip(ClipData.newPlainText("WiFi Euy diagnostic",report.getText()));
+   Toast.makeText(this,"Hasil disalin",Toast.LENGTH_SHORT).show();
+  }),8,0);
+  TextView notice=text("ALPHA • Internet belum terverifikasi. MT7601U / RTL8188 masih diagnostik. Uji VPN dapat mengalihkan trafik sementara. Matikan data seluler dan WiFi internal sebelum menguji koneksi dongle.",13,MUTED,false);
+  addBlock(root,notice,4,0);
+ }
+ private void enableDeviceActions(View v,boolean enabled){
+  if(v instanceof Button)v.setEnabled(enabled);
+  else if(v instanceof ViewGroup){
+   ViewGroup group=(ViewGroup)v;for(int i=0;i<group.getChildCount();i++)enableDeviceActions(group.getChildAt(i),enabled);
+  }
+ }
+ private void setBusy(boolean b){
+  busy=b;boolean active=UsbVpnLab.active(),blocked=b||active;
+  refresh.setEnabled(!blocked);channelPicker.setEnabled(!blocked&&NativeRadio.available());
+  stopVpn.setEnabled(active);stopVpn.setVisibility(NativeRadio.available()&&active?View.VISIBLE:View.GONE);
+  enableDeviceActions(list,!blocked);
+ }
+ private void render(){
+  Map<String,UsbDevice> devices=manager.getDeviceList();names=new HashSet<>(devices.keySet());list.removeAllViews();
+  boolean host=getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST);
+  if(!busy)status.setText(UsbVpnLab.active()?UsbVpnLab.status():!host?"USB host tidak dilaporkan sistem.":
+      devices.isEmpty()?"Menunggu adapter USB":devices.size()+" perangkat USB terdeteksi.");
+  if(devices.isEmpty()){
+   LinearLayout empty=column();empty.setBackground(rounded(BG,BORDER,12));empty.setPadding(dp(12),dp(12),dp(12),dp(12));
+   empty.addView(text("Belum ada adapter",15,INK,true));empty.addView(text("Pastikan OTG aktif dan dongle terpasang.",13,MUTED,false));addBlock(list,empty,0,0);
+  }
+  List<UsbDevice> sorted=new ArrayList<>(devices.values());Collections.sort(sorted,(a,b)->a.getDeviceName().compareTo(b.getDeviceName()));
+  for(UsbDevice d:sorted){
+   Chipset.Profile profile=Chipset.identify(d.getVendorId(),d.getProductId());
+   LinearLayout device=column();device.setPadding(dp(12),dp(10),dp(12),dp(12));device.setBackground(rounded(BG,BORDER,12));
+   device.addView(eyebrow("USB "+Chipset.id(d.getVendorId(),d.getProductId())));
+   device.addView(text(profile.label,16,INK,true));device.addView(text(profile.capability(),13,MUTED,false));
+   addBlock(device,primary("Uji akses USB",()->request(d,0)),8,0);
+   if(profile==Chipset.Profile.MT7601_LAB)addBlock(device,button("Uji baca EEPROM MT7601U (eksperimental)",()->confirmEfuse(d)),8,0);
+   if(NativeRadio.available()&&NativeRadio.supports(d)){
+    addBlock(device,primary("Cari WiFi USB · channel 1–11",()->request(d,SCAN_ALL)),8,0);
+    if(sweepValid()&&d.getDeviceName().equals(sweepDevice.getDeviceName())&&!lastSweep.catalog.networks.isEmpty())
+     addBlock(device,primary("Pilih jaringan ("+lastSweep.catalog.networks.size()+")",()->pickNetwork(d)),8,0);
+    addBlock(device,button("Scan satu channel (lab)",()->request(d,channelPicker.getSelectedItemPosition()+1)),8,0);
+    addBlock(device,button("Uji koneksi WPA2 + DHCP (lab)",()->request(d,-(channelPicker.getSelectedItemPosition()+1))),8,0);
+   }
+   addBlock(list,device,0,8);
+  }
+  setBusy(busy);
+ }
  private void clearRequest(){pendingChannel=0;pending=null;pendingDevice=null;token=null;if(permissionIntent!=null){permissionIntent.cancel();permissionIntent=null;}}
  private void request(UsbDevice d,int channel){if(busy||UsbVpnLab.active()||!manager.getDeviceList().containsKey(d.getDeviceName()))return;setBusy(true);status.setText("Memeriksa akses adapter...");if(manager.hasPermission(d)){UsbDevice current=currentDevice(d);if(current==null){setBusy(false);status.setText("Adapter berubah. Segarkan daftar.");return;}startProbe(current,channel);return;}pending=d.getDeviceName();pendingDevice=d;pendingChannel=channel;
  try{token=UUID.randomUUID().toString();final String expected=token;Intent callback=new Intent(ACTION).setPackage(getPackageName()).putExtra("token",token);permissionIntent=PendingIntent.getBroadcast(this,++requestCode,callback,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT);manager.requestPermission(d,permissionIntent);handler.postDelayed(()->{if(expected.equals(token)){clearRequest();setBusy(false);status.setText("Waktu izin habis. Coba lagi.");}},60000);}
@@ -140,8 +263,8 @@ public final class MainActivity extends Activity {
    if(!checked){https.setChecked(false);longer.setChecked(false);recovery.setChecked(false);soak.setChecked(false);}
    recovery.setEnabled(checked&&longer.isChecked());soak.setEnabled(checked&&longer.isChecked());
   });
+  TextView disclosure=text("Hanya jaringan yang kamu miliki atau diizinkan. Pilih jaringan hasil scan atau isi SSID dan BSSID secara manual pada channel yang sama. Kandidat RSN belum tentu mendukung WPA2 lab. Uji DHCP/ARP saja jika opsi VPN tidak dicentang. Opsi VPN dapat mengalihkan trafik perangkat sementara dan menggantikan VPN lain. Uji 5/30 menit dapat berhenti lebih awal jika DHCP, gateway, WPA2 atau daya USB bermasalah. Uji 30 menit hanya untuk pengamatan setelah uji pendek berhasil; hentikan jika perangkat panas atau tidak stabil. Matikan WiFi internal dan data seluler untuk uji sebenarnya. Pemulihan opsional menutup VPN saat mencoba ulang; jaringan Android biasa bisa kembali aktif, jadi matikan uplink lain. Jika opsi HTTPS dicentang, satu request per sesi VPN dikirim ke example.com; tidak mengirim SSID atau password.",13,MUTED,false);form.addView(disclosure,0);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Uji WPA2 · channel "+channel)
-   .setMessage("Hanya jaringan yang kamu miliki atau diizinkan. Pilih jaringan hasil scan atau isi SSID dan BSSID secara manual pada channel yang sama. Kandidat RSN belum tentu mendukung WPA2 lab. Uji DHCP/ARP saja jika opsi VPN tidak dicentang. Opsi VPN dapat mengalihkan trafik perangkat sementara dan menggantikan VPN lain. Uji 5/30 menit dapat berhenti lebih awal jika DHCP, gateway, WPA2 atau daya USB bermasalah. Uji 30 menit hanya untuk pengamatan setelah uji pendek berhasil; hentikan jika perangkat panas atau tidak stabil. Matikan WiFi internal dan data seluler untuk uji sebenarnya. Pemulihan opsional menutup VPN saat mencoba ulang; jaringan Android biasa bisa kembali aktif, jadi matikan uplink lain. Jika opsi HTTPS dicentang, satu request per sesi VPN dikirim ke example.com; tidak mengirim SSID atau password.")
     .setView(wrapForm(form)).setNegativeButton("Batal",(x,y)->{}).setPositiveButton("Uji",null).create();
   final boolean[] submitted={false};
   dialog.setOnDismissListener(x->{secret.getText().clear();if(!submitted[0])setBusy(false);});
@@ -172,9 +295,10 @@ public final class MainActivity extends Activity {
    }catch(IllegalArgumentException e){if(pass!=null)Arrays.fill(pass,(byte)0);secret.setError(e.getMessage());}
   }));
   dialog.show();
+  if(dialog.getWindow()!=null)dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
  }
 
- private ScrollView wrapForm(LinearLayout form){ScrollView s=new ScrollView(this);s.addView(form);return s;}
+ private ScrollView wrapForm(LinearLayout form){ScrollView s=new ScrollView(this);s.setFillViewport(false);s.addView(form);return s;}
  private void launchVpn(){
   UsbVpnLab.Request p=vpnRequest;vpnRequest=null;
   if(p==null){setBusy(false);return;}
