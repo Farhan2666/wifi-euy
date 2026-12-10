@@ -37,6 +37,7 @@ public final class Mt7601PostBootTest {
    long h=u32(b,0);int len=(int)(h&65535),cmd=(int)((h>>>20)&127);
    seq=(int)((h>>>16)&15);sent++;commands.add(cmd);cmdSeq.add(seq);
    if(b.length!=len+8||len>192||u32(b,b.length-4)!=0)throw new AssertionError("MCU framing");
+   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len)))throw new AssertionError("bench command guard rejected pinned setup");
    if(shortCommand)return b.length-1;
    if(cmd==1){if(seq!=0||u32(b,4)!=1||u32(b,8)!=1||arms!=0)throw new AssertionError("Q_SELECT");}
    else if(arms!=1)throw new AssertionError("not armed");
@@ -79,6 +80,9 @@ public final class Mt7601PostBootTest {
   check((f.get(0x1114)&0x1f0000)==0,"beacon transmission disabled");
   check(f.mem.get(0x411800)==0xffffffffL&&f.mem.get(0x411804)==0x00ffffffL&&f.mem.get(0x411bfc)==0x00ffffffL,"WCID address initialization");
   check(f.mem.get(0x41b000)==0L&&f.mem.get(0x41b00c)==0L&&f.mem.get(0x41a800)==1L&&f.mem.get(0x41abfc)==1L,"key modes and WCID attribute initialization");
+  check(!Mt7601PostBoot.permitsCommand(31,new byte[8]),"RF calibration command blocked by bench guard");
+  byte[] arbitrary=new byte[8];le(arbitrary,0,0x411004);le(arbitrary,4,4);
+  check(!Mt7601PostBoot.permitsCommand(12,arbitrary),"arbitrary MAC enable refused by guard");
   Fake slow=new Fake();run(slow,64);check(slow.get(0x238)==0xc01c80,"full speed no aggregation");
   Fake bad=new Fake();bad.wrongIdentity=true;fail(()->run(bad,512),Mt7601PostBoot.Stage.IDENTITY,false,"wrong ASIC");check(bad.writes==0&&bad.sent==0,"wrong ASIC no output");
   Fake active=new Fake();active.active=true;fail(()->run(active,512),Mt7601PostBoot.Stage.IDENTITY,false,"active MAC refused");

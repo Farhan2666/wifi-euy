@@ -8,6 +8,7 @@ import android.os.SystemClock;
 final class UsbProbe {
  private UsbProbe(){}
  static synchronized String inspect(UsbManager manager,UsbDevice device){
+ if(Mt7601UsbPort.active())return "Sesi pengembangan MT7601U sedang aktif.";
  StringBuilder r=new StringBuilder();Chipset.Profile profile=Chipset.identify(device.getVendorId(),device.getProductId());
  r.append("USB ID: ").append(Chipset.id(device.getVendorId(),device.getProductId())).append('\n').append("Kandidat: ").append(profile.label).append('\n').append("Dukungan: ").append(profile.capability()).append('\n');
  if(!manager.hasPermission(device))return r.append("Izin USB belum diberikan.").toString();
@@ -55,7 +56,7 @@ final class UsbProbe {
   */
  static synchronized String readCalibration(UsbManager manager,UsbDevice expected){
   final String prefix="MT7601U EEPROM read lab\nUSB ID: "+Chipset.id(expected.getVendorId(),expected.getProductId())+"\n";
-  if(Thread.currentThread().isInterrupted()||UsbVpnLab.active())return prefix+"Sesi lain aktif atau dibatalkan.";
+  if(Thread.currentThread().isInterrupted()||UsbVpnLab.active()||Mt7601UsbPort.active())return prefix+"Sesi lain aktif atau dibatalkan.";
   UsbDevice d=sameDevice(manager,expected);
   if(d==null||Chipset.identify(d.getVendorId(),d.getProductId())!=Chipset.Profile.MT7601_LAB)
    return prefix+"Hanya ID 148f:7601 dengan izin USB yang cocok.";

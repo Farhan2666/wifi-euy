@@ -270,6 +270,27 @@ public final class Mt7601PostBoot {
   }
   return out;
  }
+ /**
+  * Exact command payload guard for the Android bench port. It is deliberately
+  * narrower than the MCU protocol: no arbitrary registers, RF, or calibration.
+  */
+ public static boolean permitsCommand(int command,byte[] data){
+  if(data==null)return false;
+  if(command==1)return java.util.Arrays.equals(data,new byte[]{1,0,0,0,1,0,0,0});
+  if(command==12){
+   for(int[] t:new int[][]{MAC_COMMON_VALS,MAC_CHIP_VALS})
+    for(byte[] b:randomBatches(WLAN_BASE,t))if(java.util.Arrays.equals(b,data))return true;
+   for(int[] t:new int[][]{BBP_COMMON_VALS,BBP_CHIP_VALS})
+    for(byte[] b:randomBatches(BBP_BASE,t))if(java.util.Arrays.equals(b,data))return true;
+  }else if(command==8){
+   int[] addresses=new int[256],attributes=new int[256];
+   for(int i=0;i<128;i++){addresses[i*2]=0xffffffff;addresses[i*2+1]=0x00ffffff;}
+   java.util.Arrays.fill(attributes,1);
+   for(byte[][] chunks:new byte[][][]{burstBatches(0x1800,addresses),burstBatches(0xb000,new int[4]),burstBatches(0xa800,attributes)})
+    for(byte[] b:chunks)if(java.util.Arrays.equals(b,data))return true;
+  }
+  return false;
+ }
  private static final class Session {
   final Port p;Stage stage=Stage.IDENTITY;boolean changed;
   Session(Port p){this.p=p;}
