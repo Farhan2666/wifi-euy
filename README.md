@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.5.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
+**v0.6.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
 
 Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on stock Android without root. No ESP32, firmware modification, server, or subscription.
 
@@ -45,3 +45,6 @@ See [encrypted DHCP/ARP experiment](docs/network-lab.md). The source-only native
 
 ## v0.5 VPN lab
 See [temporary IPv4 VPN](docs/vpn-lab.md) and [budget adapters](docs/budget-adapters.md). Source-only native build adds an optional bounded VPN bridge after WPA2/DHCP/ARP. Native v0.4 CI passed; v0.5 CI and hardware testing pending. No verified internet or distribution-ready native APK.
+
+## v0.6
+GTK group rekey in the bounded VPN lab, encrypted-reply host fixture, safer VPN cleanup and read-only MT7601U chipset diagnostic. MT7601U still cannot carry traffic; native RTL8822B support remains experimental. See docs/budget-adapters.md and docs/vpn-lab.md.

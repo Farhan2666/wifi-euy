@@ -1,1 +1,1 @@
-v0.4 commit 72cba9e: diagnostic build 48546236073 PASS; radio lab 48546235678 PASS (station-core and ARM64 Android build/lint). No hardware validation. v0.5 IPv4 VPN lab added; CI pending.
+v0.4 diagnostic and native ARM64 CI passed. v0.5 diagnostic CI #8 (48548144617) passed; station-core including IPv4 bridge vectors passed (48548144860); native ARM64 status was still running when v0.6 was prepared. v0.6 adds MT7601 read-only ID probe, group-rekey integration vectors, and VPN lifecycle fixes. All new tests await CI; no physical hardware test.

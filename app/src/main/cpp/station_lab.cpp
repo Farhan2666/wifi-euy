@@ -119,11 +119,13 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    for(auto& f:batch){
     if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(table.observe(f.data(),f.size(),-50,channel,now()))++heard;}
     if(joined){
+     if(tun&&tun->stopped())throw std::runtime_error("VPN stopped");
      sm.on_rx(f.data(),f.size(),now());
      if(network_started){
       if(!sm.keyed())throw std::runtime_error("WPA2 association lost");
       link.keys();
-      auto eth=link.receive(f);
+      Frame rekey;auto eth=link.receive(f,now(),seq.next(),&rekey);
+      if(!rekey.empty()&&!send(rekey))throw std::runtime_error("GTK acknowledgement USB TX failed");
       if(!eth.empty()){
        if(bridge){
         auto result=bridge->receive(eth,now());
@@ -192,6 +194,6 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    "\nTX rejected: "+std::to_string(send_fail)+"\nRX queue drops: "+std::to_string(queue.drops.load())+
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
    "\nIdentity restored: "+(restored?"yes":"NO")+
-   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
+   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+" / GTK updates: "+std::to_string(link.group_rekeys)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
 }
 }

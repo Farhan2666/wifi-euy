@@ -3,9 +3,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-javac --release 11 -encoding UTF-8 -d "$work" app/src/main/java/com/euy/wifi/core/*.java tests/CoreTest.java tests/ScanSummaryTest.java tests/StationInputTest.java
+javac --release 11 -encoding UTF-8 -d "$work" app/src/main/java/com/euy/wifi/core/*.java tests/CoreTest.java tests/ScanSummaryTest.java tests/StationInputTest.java tests/Mt7601Test.java
 java -cp "$work" CoreTest
 
 java -cp "$work" ScanSummaryTest
 
 java -cp "$work" StationInputTest
+
+java -cp "$work" Mt7601Test

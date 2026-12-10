@@ -21,6 +21,8 @@ public final class UsbVpnLab extends VpnService {
  private static volatile String message="VPN lab belum dijalankan.";
  private static volatile String lastReport="";
  private final Handler main=new Handler(Looper.getMainLooper());
+ // Completion posts use a separate handler: stopLab removes only its watchdog.
+ private final Handler completion=new Handler(Looper.getMainLooper());
  private volatile boolean cancelled;
  private ParcelFileDescriptor tun;
  private final byte[] readBuffer=new byte[2048];
@@ -36,7 +38,7 @@ public final class UsbVpnLab extends VpnService {
  static String status(){return message;}
  static String report(){return lastReport;}
  static boolean launch(Context context,Request r){
-  if(RUNNING.get()||!PENDING.compareAndSet(null,r)){r.wipe();return false;}
+  if(!NativeRadio.available()||RUNNING.get()||!PENDING.compareAndSet(null,r)){r.wipe();return false;}
   message="Memulai VPN lab melalui USB…";lastReport="";
   try{
    Intent i=new Intent(context,UsbVpnLab.class).setAction(START);
@@ -69,7 +71,7 @@ public final class UsbVpnLab extends VpnService {
    }catch(RuntimeException|LinkageError e){report="VPN lab gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}
    finally{p.wipe();closeTun();}
    lastReport=report;message="VPN lab selesai / ditutup. Internet belum diverifikasi.";
-   RUNNING.set(false);main.post(()->{main.removeCallbacksAndMessages(null);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();});
+   completion.post(()->{main.removeCallbacksAndMessages(null);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();RUNNING.set(false);});
   },"wifi-euy-vpn-lab").start();
   return START_NOT_STICKY;
  }
@@ -99,6 +101,7 @@ public final class UsbVpnLab extends VpnService {
   if(cancelled||tun!=null||VpnService.prepare(this)!=null)return false;
   try{
    tun=new Builder().setSession("WiFi Euy IPv4 lab").setMtu(1400)
+      .setUnderlyingNetworks(new android.net.Network[0])
       .addAddress(ip,prefix).addRoute("0.0.0.0",0).addDnsServer(dns).setBlocking(false).establish();
    if(tun==null)return false;
    message="VPN IPv4 aktif (uji maks. 45 detik). Coba akses situs; belum terverifikasi.";return true;
