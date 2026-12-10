@@ -25,12 +25,13 @@ using Bytes = std::vector<uint8_t>;
 // The Java service owns the TUN descriptor and can close it on revoke/stop.
 // All JNI calls below execute on the same attached Java worker thread.
 class JavaTun final : public wifi_euy::TunPort {
- JNIEnv* e_;jobject obj_;jmethodID open_,read_,write_,stop_,close_,duration_;
+ JNIEnv* e_;jobject obj_;jmethodID open_,read_,write_,stop_,close_,duration_,retry_;
  void check(){if(e_->ExceptionCheck()){e_->ExceptionClear();throw std::runtime_error("Android TUN I/O failed");}}
 public:
  JavaTun(JNIEnv* e,jobject obj):e_(e),obj_(obj){
   jclass c=e_->GetObjectClass(obj_);check();
   duration_=e_->GetMethodID(c,"durationMs","()I");check();
+  retry_=e_->GetMethodID(c,"markRetryable","()V");check();
   open_=e_->GetMethodID(c,"openTun","(Ljava/lang/String;ILjava/lang/String;)Z");check();
   read_=e_->GetMethodID(c,"readTun","()[B");check();
   write_=e_->GetMethodID(c,"writeTun","([B)Z");check();
@@ -38,6 +39,7 @@ public:
   close_=e_->GetMethodID(c,"closeTun","()V");check();e_->DeleteLocalRef(c);
  }
  uint32_t duration_ms() override{jint n=e_->CallIntMethod(obj_,duration_);check();return static_cast<uint32_t>(n);}
+ void mark_retryable() override{e_->CallVoidMethod(obj_,retry_);check();}
  bool open(const wifi_euy::net::Offer& a) override{
   int prefix=0;for(uint32_t m=a.mask;m&0x80000000u;m<<=1)++prefix;
   auto ip=e_->NewStringUTF(wifi_euy::net::ip(a.address).c_str());check();

@@ -2,7 +2,7 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.euy.wifi'
  compileSdk 35
- defaultConfig { applicationId 'com.euy.wifi'; minSdk 24; targetSdk 34; versionCode 11; versionName '0.9.0-alpha'; manifestPlaceholders = [radioLabEnabled: (project.findProperty('enableRadioLab') == 'true').toString()] }
+ defaultConfig { applicationId 'com.euy.wifi'; minSdk 24; targetSdk 34; versionCode 12; versionName '0.10.0-alpha'; manifestPlaceholders = [radioLabEnabled: (project.findProperty('enableRadioLab') == 'true').toString()] }
  compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
 }
 

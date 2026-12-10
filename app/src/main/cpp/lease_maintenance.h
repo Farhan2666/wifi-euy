@@ -4,6 +4,7 @@
 #include <functional>
 #include <stdexcept>
 namespace wifi_euy::net {
+struct TransportLoss : std::runtime_error {using std::runtime_error::runtime_error;};
 inline Bytes renewal_frame(const Mac& own,const Offer& lease,uint32_t xid,bool rebind){
  // BOUND/RENEWING/REBINDING: ciaddr is set, neither Requested IP nor
  // Server Identifier is present. Unicast at T1, broadcast at T2.
@@ -77,7 +78,7 @@ public:
   own_(own),expected_(expected),ip_(ip),gateway_(gateway),next_(now+20000){}
  Bytes tick(uint64_t now){
   if(now<next_)return {};
-  if(tries_>=3)throw std::runtime_error("Gateway ARP heartbeat timed out");
+  if(tries_>=3)throw TransportLoss("Gateway ARP heartbeat timed out");
   ++tries_;++checks;next_=now+2000;
   return arp_request(own_,ip_,gateway_);
  }

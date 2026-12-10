@@ -9,6 +9,8 @@ namespace wifi_euy {
 struct TunPort {
  virtual ~TunPort()=default;
  virtual uint32_t duration_ms()=0;
+ // Owner reports a recoverable transport failure only after closing TUN and restoring radio identity.
+ virtual void mark_retryable()=0;
  virtual bool open(const net::Offer& lease)=0;
  virtual net::Bytes read()=0;
  virtual bool write(const net::Bytes& packet)=0;

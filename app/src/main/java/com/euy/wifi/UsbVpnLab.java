@@ -4,6 +4,10 @@ import android.app.*;
 import android.content.*;
 import android.hardware.usb.*;
 import android.net.VpnService;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import com.euy.wifi.core.ReconnectPolicy;
 import android.os.*;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -30,14 +34,16 @@ public final class UsbVpnLab extends VpnService {
  private UsbManager manager;
  private Request request;
  private long nextCheck;
- private long tunDeadline;
+ private volatile long tunDeadline;
+ private int retries;
+ private boolean retryable;
  private final AtomicLong tunTx=new AtomicLong(),tunRx=new AtomicLong();
  private HttpsLab https;
  private volatile String httpsResult="HTTPS: tidak diminta.";
  private static volatile String liveEvidence="";
  static final class Request {
-  final String device;final int vid,pid,channel;final boolean checkHttps,extended;final byte[] ssid,bssid,password;
-  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check,boolean longer){checkHttps=check;extended=longer;device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
+  final String device;final int vid,pid,deviceId,channel;final boolean checkHttps,extended,recover;final byte[] ssid,bssid,password;
+  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check,boolean longer,boolean recovery){checkHttps=check;extended=longer;recover=longer&&recovery;deviceId=d.getDeviceId();device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
   void wipe(){Arrays.fill(password,(byte)0);}
  }
  static boolean active(){return RUNNING.get()||PENDING.get()!=null;}
@@ -66,20 +72,34 @@ public final class UsbVpnLab extends VpnService {
   if(!RUNNING.compareAndSet(false,true)){p.wipe();return START_NOT_STICKY;}
   request=p;manager=(UsbManager)getSystemService(USB_SERVICE);
   try{
-   UsbDevice device=manager.getDeviceList().get(p.device);
-   if(device==null||device.getVendorId()!=p.vid||device.getProductId()!=p.pid||!manager.hasPermission(device))throw new SecurityException("USB permission required");
+   UsbDevice device=matchingDevice();
+   if(device==null)throw new SecurityException("USB permission required");
    startForeground(ID,notification());
   }catch(RuntimeException e){p.wipe();RUNNING.set(false);message="Foreground service ditolak.";stopSelf();return START_NOT_STICKY;}
   main.postDelayed(this::stopLab,p.extended?360000:90000);
   new Thread(()->{
-   String report;
+   StringBuilder reports=new StringBuilder();
    try{
-    UsbDevice d=manager.getDeviceList().get(p.device);
-    if(d==null||d.getVendorId()!=p.vid||d.getProductId()!=p.pid||!manager.hasPermission(d)||cancelled)throw new IllegalStateException("USB adapter unavailable");
-    report=NativeRadio.join(manager,d,p.channel,p.ssid,p.bssid,p.password,this);
-   }catch(RuntimeException|LinkageError e){report="VPN lab gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}
+    while(!stopped()){
+     UsbDevice d=matchingDevice();
+     if(d==null)throw new IllegalStateException("USB adapter unavailable");
+     retryable=false;
+     String report=NativeRadio.join(manager,d,p.channel,p.ssid,p.bssid,p.password,this);
+     closeTun();
+     reports.append("Attempt ").append(retries+1).append(":\n").append(report).append("\n").append(httpsResult).append("\n");
+     if(!canRetry())break;
+     long backoff=ReconnectPolicy.backoffMs(retries);
+     message="USB link terputus; mencoba ulang "+(retries+1)+"/"+ReconnectPolicy.MAX_RETRIES+". VPN sementara ditutup.";
+     long until=SystemClock.elapsedRealtime()+backoff;
+     while(!stopped()&&SystemClock.elapsedRealtime()<until)Thread.sleep(200);
+     if(!canRetry())break;
+     ++retries;
+     message="Membangun ulang koneksi ke BSSID yang sama…";
+    }
+   }catch(InterruptedException e){Thread.currentThread().interrupt();reports.append("VPN lab dihentikan.\n");}
+   catch(RuntimeException|LinkageError e){reports.append("VPN lab gagal: ").append(e.getClass().getSimpleName()).append(": ").append(String.valueOf(e.getMessage())).append("\n");}
    finally{p.wipe();closeTun();}
-   lastReport=report+"\nTUN TX packets: "+tunTx.get()+" / RX packets: "+tunRx.get()+"\n"+httpsResult;
+   lastReport=reports+"Reconnect attempts: "+retries+"\nTUN TX packets: "+tunTx.get()+" / RX packets: "+tunRx.get()+"\n"+httpsResult;
    completion.post(()->{main.removeCallbacksAndMessages(null);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();RUNNING.set(false);message="VPN lab selesai / ditutup. Periksa laporan pengujian.";});
   },"wifi-euy-vpn-lab").start();
   return START_NOT_STICKY;
@@ -106,17 +126,47 @@ public final class UsbVpnLab extends VpnService {
  @Override public void onDestroy(){cancelled=true;closeTun();main.removeCallbacksAndMessages(null);super.onDestroy();}
  @Override public void onTimeout(int startId){stopLab();}
  // JNI callback methods; all descriptor access and close share one lock.
- public int durationMs(){return request!=null&&request.extended?300000:45000;}
+ private UsbDevice matchingDevice(){
+  if(request==null||manager==null)return null;
+  UsbDevice d=manager.getDeviceList().get(request.device);
+  return d!=null&&d.getDeviceId()==request.deviceId&&d.getVendorId()==request.vid&&
+    d.getProductId()==request.pid&&manager.hasPermission(d)?d:null;
+ }
+ @SuppressWarnings("deprecation")
+ private boolean isolated(){
+  try{
+   ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
+   if(cm==null)return false;
+   for(Network n:cm.getAllNetworks()){
+    NetworkCapabilities c=cm.getNetworkCapabilities(n);
+    if(c==null)return false;
+    if(c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&
+      !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return false;
+   }
+   return true;
+  }catch(RuntimeException e){return false;}
+ }
+ private boolean canRetry(){
+  return ReconnectPolicy.allowed(request.recover,retryable,stopped(),matchingDevice()!=null,
+      VpnService.prepare(this)==null,isolated(),retries,tunDeadline-SystemClock.elapsedRealtime());
+ }
+ public void markRetryable(){retryable=true;}
+ public int durationMs(){
+  if(request==null)return 0;
+  int limit=request.extended?300000:45000;
+  return tunDeadline==0?limit:(int)Math.max(0,Math.min(limit,tunDeadline-SystemClock.elapsedRealtime()));
+ }
  public synchronized boolean openTun(String ip,int prefix,String dns){
-  if(cancelled||tun!=null||VpnService.prepare(this)!=null)return false;
+  if(cancelled||tun!=null||durationMs()<5000||VpnService.prepare(this)!=null||(retries>0&&!isolated()))return false;
   try{
    tun=new Builder().setSession("WiFi Euy IPv4 lab").setMtu(1400)
       // USB radio is not an Android Network. Leave system default metadata;
       // do not advertise an empty underlying list (documented as no traffic).
       .addAddress(ip,prefix).addRoute("0.0.0.0",0).addDnsServer(dns).setBlocking(false).establish();
    if(tun==null)return false;
-   tunDeadline=SystemClock.elapsedRealtime()+durationMs();
+   if(tunDeadline==0)tunDeadline=SystemClock.elapsedRealtime()+durationMs();
    message="VPN IPv4 aktif (uji maks. "+(request.extended?"5 menit":"45 detik")+"). Internet belum terverifikasi.";
+   httpsResult="HTTPS: tidak diminta.";
    if(request.checkHttps){
     https=new HttpsLab(this,ip,tunTx::get,tunRx::get);httpsResult="HTTPS: menunggu VPN.";https.start();
    }
@@ -142,8 +192,7 @@ public final class UsbVpnLab extends VpnService {
   if(now>=nextCheck){
    nextCheck=now+500;
    updateEvidence();
-   UsbDevice d=manager.getDeviceList().get(request.device);
-   if(d==null||d.getVendorId()!=request.vid||d.getProductId()!=request.pid||!manager.hasPermission(d)){cancelled=true;closeTun();}
+   if(matchingDevice()==null){cancelled=true;closeTun();}
   }
   return cancelled;
  }
@@ -153,7 +202,7 @@ public final class UsbVpnLab extends VpnService {
  }
  public synchronized void closeTun(){
   if(https!=null){https.cancel();httpsResult=https.result();https=null;}
-  updateEvidence();
   if(tun!=null){try{tun.close();}catch(java.io.IOException ignored){}tun=null;}
+  updateEvidence();
  }
 }

@@ -95,7 +95,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  const auto start=Clock::now();auto now=[&](){return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());};
  unsigned sent=0,send_fail=0,heard=0,tun_drops=0;bool joined=false,network_started=false,m4_submitted=false;
  std::optional<net::IpBridge> bridge;std::optional<net::LeaseMaintenance> lease_maintenance;
- std::optional<net::GatewayWatch> gateway_watch;uint32_t vpn_until=0;unsigned consecutive_send_fail=0;
+ std::optional<net::GatewayWatch> gateway_watch;uint32_t vpn_until=0;unsigned consecutive_send_fail=0;bool retryable_loss=false,vpn_opened=false;
  struct CloseTun {TunPort* port;~CloseTun(){if(port)port->close();}} close_tun{tun};
  auto send=[&](const Frame& mpdu){
   Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
@@ -110,7 +110,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  };
  auto protected_send=[&](const Frame& eth){
   auto mpdu=link.transmit(eth,seq.next());if(mpdu.empty())throw std::runtime_error("CCMP transmit refused");
-  const bool ok=send(mpdu);if(ok)consecutive_send_fail=0;else if(++consecutive_send_fail>=12)throw std::runtime_error("Repeated USB transmit failure");
+  const bool ok=send(mpdu);if(ok)consecutive_send_fail=0;else if(++consecutive_send_fail>=12)throw net::TransportLoss("Repeated USB transmit failure");
   return ok;
  };
  std::string outcome="BSS not observed or unsupported WPA2 parameters";unsigned status=0,reason=0;
@@ -163,12 +163,13 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
       if(!tun){outcome="Encrypted DHCP and gateway ARP completed; internet not verified";break;}
       auto lease=dhcp.lease();if(!net::ip_unicast(lease.dns))throw std::runtime_error("No usable DHCP DNS; refusing VPN");
       uint32_t duration=tun->duration_ms();
-      if(duration!=45000&&duration!=300000)throw std::runtime_error("Unsupported VPN duration");
+      if(duration<5000||duration>300000)throw std::runtime_error("Unsupported VPN duration");
       lease_maintenance.emplace(own,lease,network_at,[]{Secret<4> fresh;random_nonce(fresh);return net::u32(fresh.bytes.data());});
       lease_maintenance->ensure(now());
       gateway_watch.emplace(own,dhcp.gateway_mac(),lease.address,lease.router,now());
       bridge.emplace(own,lease,dhcp.gateway_mac());
       if(!tun->open(lease))throw std::runtime_error("Android VPN establishment refused");
+      vpn_opened=true;
       vpn_until=now()+duration;
       outcome="VPN IPv4 lab session ended; external internet not verified";
      }
@@ -200,7 +201,8 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
   status=sm.status();reason=static_cast<unsigned>(sm.fail_reason());
   if(queue.fault.load())outcome="Radio RX error";
   else if(queue.ended.load())outcome="Radio RX ended";
- }catch(const std::exception& e){outcome=std::string("Station test stopped: ")+e.what();}catch(...){outcome="Station test I/O or protocol error";}
+ }catch(const net::TransportLoss& e){retryable_loss=vpn_opened;outcome=std::string("Transport lost: ")+e.what();}
+ catch(const std::exception& e){outcome=std::string("Station test stopped: ")+e.what();}catch(...){outcome="Station test I/O or protocol error";}
  if(tun)tun->close();
  // Leave only the AP we explicitly joined. Close RX before clearing identity.
  bool leave_ok=true;
@@ -208,6 +210,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  rx.stop();
  const bool restored=arm.clear();
  if(!restored||!leave_ok||queue.fault.load())outcome="Radio cleanup or RX fault; unplug adapter and retest";
+ else if(retryable_loss&&tun&&!tun->stopped())tun->mark_retryable();
  return outcome+"\nAP beacons: "+std::to_string(heard)+"\nTX accepted: "+std::to_string(sent)+
    "\nTX rejected: "+std::to_string(send_fail)+"\nRX queue drops: "+std::to_string(queue.drops.load())+
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+

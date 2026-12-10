@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.9.0-alpha | Experimental USB diagnostics, radio and IPv4 VPN lab. Not a verified internet connection app.**
+**v0.10.0-alpha | Experimental USB diagnostics, radio and IPv4 VPN lab. Not a verified internet connection app.**
 
 Goal: ordinary USB Wi-Fi dongle through USB-C OTG on stock Android/Redmi Note 8, no root, custom ROM, external server or subscription.
 
@@ -9,7 +9,7 @@ Goal: ordinary USB Wi-Fi dongle through USB-C OTG on stock Android/Redmi Note 8,
 - Opt-in source-only ARM64 radio lab for candidate Realtek USB IDs 2357:012d, 0bda:b812, 0bda:b82c, with actual station capability checked in native code. IDs alone do not establish compatibility.
 - Single-channel scan or bounded channel 1–11 sweep; selectable RSN candidates with SSID/BSSID/channel filled automatically. Manual path remains available. Scan candidates are not authenticated or guaranteed WPA2.
 - WPA2-Personal/CCMP association, encrypted DHCP/ARP, optional local IPv4 VPN (45 seconds or 5 minutes), DHCP renewal, gateway watchdog and optional VPN-bound HTTPS test.
-- No persistent VPN, automatic reconnect, WPA3, IPv6, MT7601U radio implementation or confirmed physical internet. Pairwise rekey ends the session.
+- No persistent VPN, unrestricted reconnect, WPA3, IPv6, MT7601U radio implementation or confirmed physical internet. Pairwise rekey ends the session.
 
 ## Build
 JDK 17, Gradle 8.7, Android SDK 35 (AGP 8.6.1). No Gradle wrapper in this repository.
@@ -26,9 +26,12 @@ bash scripts/fetch-radio-deps.sh
 gradle --no-daemon -PenableRadioLab=true :app:assembleDebug :app:lintDebug
 ```
 
-Native binary distribution remains pending third-party licensing review. Do not treat CI as evidence of a working dongle. The last fully confirmed CI baseline is commit 8c883afbf8879d436a07127f1deaef1f30fc55c5; v0.9 integration CI pending.
+Native binary distribution remains pending third-party licensing review. Do not treat CI as evidence of a working dongle. The native sweep baseline 047daf22e3dcfe39c696b0f701f52d48d9ea3f01 passed all CI. v0.10 recovery integration requires new CI.
 
 ## Physical test and engineering notes
 Follow [Redmi Note 8 acceptance checklist](docs/physical-test.md) and [USB sweep](docs/usb-sweep.md). Test only your own/authorized WPA2-CCMP AP, disable other uplinks, and record exact device/USB identity. No firmware flashing, forced kernel detach or root.
 - [Radio lab](docs/radio-lab.md), [station](docs/station-lab.md), [network](docs/network-lab.md), [VPN](docs/vpn-lab.md), [session maintenance](docs/session-maintenance.md), [budget adapters](docs/budget-adapters.md).
 - [Architecture](docs/architecture.md), [research](docs/resources.md). Earlier design notes may describe superseded experimental stages; this README is the current scope.
+
+## v0.10 bounded recovery
+Extended VPN mode optionally attempts up to two fresh associations after a classified post-connect transport failure, with the same USB adapter and AP, no extended session deadline. See [recovery notes](docs/recovery.md). No guaranteed kill switch or seamless connection.

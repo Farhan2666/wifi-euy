@@ -23,3 +23,6 @@ Record commit SHA, Android/MIUI, phone model, dongle USB ID, channel, power setu
 
 ## v0.9 scan UI acceptance
 In native build, verify sweep finds an authorized AP on several different channels, displays candidate BSSID/channel, and fills the correct immutable SSID/BSSID. Exercise hidden/unsupported AP, empty scan, scan expiry, detach before selection and detach before submit. Confirm existing single-channel manual test still works. Default diagnostic APK must not expose scan or join controls. No gate marked pass without physical evidence.
+
+## v0.10 bounded recovery acceptance (NOT RUN)
+With only USB uplink, opt in to 5-minute VPN and recovery. Simulate gateway loss long enough for heartbeat timeout, restore gateway, verify new association/keys/DHCP and same BSSID, then test 2-attempt cap and original deadline. User stop, permission revoke, USB detach, incorrect password, changed gateway MAC and crypto failures must not trigger a retry. Verify Android may resume ordinary routes while TUN is closed. No sensitive traffic during lab.
