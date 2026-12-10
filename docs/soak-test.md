@@ -1,0 +1,7 @@
+# v0.11 optional soak test
+
+All CI at 826dbae29707bc1ec42e62a3f2d908bc509e0c6c passed (diagnostic 48606372126, radio/ARM64 48606372062), including 5 upstream and 6 project native CTest cases and the integrated protected pipeline. v0.11 CI pending.
+
+Default VPN test remains 45 seconds, 5-minute mode remains opt-in. A second explicit checkbox permits a maximum 30-minute soak only for hardware testing after short sessions succeed. Two reconnect attempts at most, same adapter/BSSID and classified transport loss only. First successful TUN sets an absolute elapsed-realtime deadline capped by overall service budget; reopen cannot extend it. Service watchdog checks expiry, USB permission and VPN consent every second when Android schedules it. Read/write also check expiry. Native protocol and DHCP lease clock uses CLOCK_BOOTTIME including suspend. Native protected transmit checks deadline/stop before sending. Driver calls can still block; Android scheduling and radio teardown are not hard-real-time. No wake lock or unlimited session.
+
+TUN counters add total bytes and cumulative open milliseconds, aggregated over attempts. These are not a measured internet link speed, proof of hardware or a guarantee of data delivery. Use the physical checklist to validate real USB, WPA2, DHCP, internet and heat/power. No root, no additional uplink or telemetry server. MT7601U remains diagnostic-only. Native distribution is still pending license review.

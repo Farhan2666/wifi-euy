@@ -17,7 +17,7 @@ Use your own WPA2-Personal/CCMP AP, 2.4 GHz channel 1–11, with DHCP/DNS. Disab
 | End-to-end | opt-in example.com HTTPS result plus two-way TUN counters, other uplinks disabled, router observes matching adapter traffic | NOT RUN |
 | Failure behavior | detach, revoke VPN, AP off, incorrect password, timeout, no false connected label | NOT RUN |
 | Recovery | close VPN, reconnect adapter, repeat five times without leaked USB handles | NOT RUN |
-| Sustained stability | 30 min under traffic, rekeys, renewal, heat/power, packet loss, throughput | BLOCKED: lab is currently at most 5 min; test both 45 s and 5 min first, with short DHCP lease, AP disconnect, screen off and stop |
+| Sustained stability | 30 min under traffic, rekeys, renewal, heat/power, packet loss, throughput | NOT RUN: v0.11 adds optional 30-min soak; test 45 s and 5 min first, then short lease, AP disconnect, screen off, USB detach, temperature/power and stop |
 
 Record commit SHA, Android/MIUI, phone model, dongle USB ID, channel, power setup, and exact failure stage. Redact SSID/BSSID, MAC and local IP if sharing publicly; never share password. Verify router traffic and disable other uplinks before any HTTPS success claim. A bound HTTPS response is evidence, not a guarantee of routing for every app. No ordinary socket fallback is present.
 
@@ -26,3 +26,6 @@ In native build, verify sweep finds an authorized AP on several different channe
 
 ## v0.10 bounded recovery acceptance (NOT RUN)
 With only USB uplink, opt in to 5-minute VPN and recovery. Simulate gateway loss long enough for heartbeat timeout, restore gateway, verify new association/keys/DHCP and same BSSID, then test 2-attempt cap and original deadline. User stop, permission revoke, USB detach, incorrect password, changed gateway MAC and crypto failures must not trigger a retry. Verify Android may resume ordinary routes while TUN is closed. No sensitive traffic during lab.
+
+## v0.11 soak acceptance
+After short sessions pass, choose optional 30-minute mode on the authorized AP. Record TUN packet/byte counts, elapsed open duration, DHCP renewal and heartbeat counters, reconnect count, heat/power and any loss. Suspend/wake the phone and verify expired lease/session cannot continue. Test stop and USB removal while native activity is blocked. Watchdog callbacks depend on Android scheduling; no guaranteed hardware cleanup deadline. TUN counters alone do not prove RF throughput or internet.

@@ -19,10 +19,16 @@
 #include <thread>
 #include <unistd.h>
 #include <cerrno>
+#include <time.h>
+#include <limits>
 namespace wifi_euy {
 namespace {
 using namespace devourer::sta;
-using Clock=std::chrono::steady_clock;
+// CLOCK_BOOTTIME includes Android suspend, unlike steady_clock/CLOCK_MONOTONIC.
+uint64_t boot_ms(){
+ timespec t{};if(clock_gettime(CLOCK_BOOTTIME,&t)!=0)throw std::runtime_error("Suspend-aware clock unavailable");
+ return uint64_t(t.tv_sec)*1000+uint64_t(t.tv_nsec)/1000000;
+}
 using Frame=std::vector<uint8_t>;
 template<size_t N> void random_nonce(Secret<N>& nonce){
  int fd=open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(fd<0)throw std::runtime_error("OS entropy unavailable");
@@ -92,7 +98,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  auto rt=devourer::build_stream_radiotap(devourer::parse_tx_mode_str("6M"),false);
  SeqCounter seq;RxQueue queue;
  Identity arm{radio};RxWorker rx(radio,queue,target,own);
- const auto start=Clock::now();auto now=[&](){return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());};
+ const uint64_t start=boot_ms();auto now=[&](){return static_cast<uint32_t>(std::min<uint64_t>(boot_ms()-start,std::numeric_limits<uint32_t>::max()));};
  unsigned sent=0,send_fail=0,heard=0,tun_drops=0;bool joined=false,network_started=false,m4_submitted=false;
  std::optional<net::IpBridge> bridge;std::optional<net::LeaseMaintenance> lease_maintenance;
  std::optional<net::GatewayWatch> gateway_watch;uint32_t vpn_until=0;unsigned consecutive_send_fail=0;bool retryable_loss=false,vpn_opened=false;
@@ -109,6 +115,8 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
   }
  };
  auto protected_send=[&](const Frame& eth){
+  if(tun&&tun->stopped())throw std::runtime_error("VPN stopped");
+  if(lease_maintenance)lease_maintenance->ensure(now());
   auto mpdu=link.transmit(eth,seq.next());if(mpdu.empty())throw std::runtime_error("CCMP transmit refused");
   const bool ok=send(mpdu);if(ok)consecutive_send_fail=0;else if(++consecutive_send_fail>=12)throw net::TransportLoss("Repeated USB transmit failure");
   return ok;
@@ -163,7 +171,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
       if(!tun){outcome="Encrypted DHCP and gateway ARP completed; internet not verified";break;}
       auto lease=dhcp.lease();if(!net::ip_unicast(lease.dns))throw std::runtime_error("No usable DHCP DNS; refusing VPN");
       uint32_t duration=tun->duration_ms();
-      if(duration<5000||duration>300000)throw std::runtime_error("Unsupported VPN duration");
+      if(duration<5000||duration>1800000)throw std::runtime_error("Unsupported VPN duration");
       lease_maintenance.emplace(own,lease,network_at,[]{Secret<4> fresh;random_nonce(fresh);return net::u32(fresh.bytes.data());});
       lease_maintenance->ensure(now());
       gateway_watch.emplace(own,dhcp.gateway_mac(),lease.address,lease.router,now());

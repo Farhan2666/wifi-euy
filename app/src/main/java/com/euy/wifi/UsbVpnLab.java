@@ -8,6 +8,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import com.euy.wifi.core.ReconnectPolicy;
+import com.euy.wifi.core.SessionBudget;
 import android.os.*;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -34,16 +35,17 @@ public final class UsbVpnLab extends VpnService {
  private UsbManager manager;
  private Request request;
  private long nextCheck;
- private volatile long tunDeadline;
+ private volatile long tunDeadline,hardDeadline;
+ private long tunOpenedAt,totalTunMs;
  private int retries;
  private boolean retryable;
- private final AtomicLong tunTx=new AtomicLong(),tunRx=new AtomicLong();
+ private final AtomicLong tunTx=new AtomicLong(),tunRx=new AtomicLong(),txBytes=new AtomicLong(),rxBytes=new AtomicLong();
  private HttpsLab https;
  private volatile String httpsResult="HTTPS: tidak diminta.";
  private static volatile String liveEvidence="";
  static final class Request {
-  final String device;final int vid,pid,deviceId,channel;final boolean checkHttps,extended,recover;final byte[] ssid,bssid,password;
-  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check,boolean longer,boolean recovery){checkHttps=check;extended=longer;recover=longer&&recovery;deviceId=d.getDeviceId();device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
+  final String device;final int vid,pid,deviceId,channel,duration;final boolean checkHttps,recover;final byte[] ssid,bssid,password;
+  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check,int limit,boolean recovery){checkHttps=check;duration=SessionBudget.validate(limit);recover=duration>=SessionBudget.EXTENDED_MS&&recovery;deviceId=d.getDeviceId();device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
   void wipe(){Arrays.fill(password,(byte)0);}
  }
  static boolean active(){return RUNNING.get()||PENDING.get()!=null;}
@@ -76,7 +78,8 @@ public final class UsbVpnLab extends VpnService {
    if(device==null)throw new SecurityException("USB permission required");
    startForeground(ID,notification());
   }catch(RuntimeException e){p.wipe();RUNNING.set(false);message="Foreground service ditolak.";stopSelf();return START_NOT_STICKY;}
-  main.postDelayed(this::stopLab,p.extended?360000:90000);
+  hardDeadline=SessionBudget.hardDeadline(SystemClock.elapsedRealtime(),p.duration);
+  main.post(watchdog);
   new Thread(()->{
    StringBuilder reports=new StringBuilder();
    try{
@@ -99,7 +102,9 @@ public final class UsbVpnLab extends VpnService {
    }catch(InterruptedException e){Thread.currentThread().interrupt();reports.append("VPN lab dihentikan.\n");}
    catch(RuntimeException|LinkageError e){reports.append("VPN lab gagal: ").append(e.getClass().getSimpleName()).append(": ").append(String.valueOf(e.getMessage())).append("\n");}
    finally{p.wipe();closeTun();}
-   lastReport=reports+"Reconnect attempts: "+retries+"\nTUN TX packets: "+tunTx.get()+" / RX packets: "+tunRx.get()+"\n"+httpsResult;
+   lastReport=reports+"Reconnect attempts: "+retries+"\nTUN TX packets: "+tunTx.get()+" / RX packets: "+tunRx.get()+
+     "\nTUN TX bytes: "+txBytes.get()+" / RX bytes: "+rxBytes.get()+
+     "\nTotal TUN open ms: "+totalTunMs+"\n"+httpsResult;
    completion.post(()->{main.removeCallbacksAndMessages(null);stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();RUNNING.set(false);message="VPN lab selesai / ditutup. Periksa laporan pengujian.";});
   },"wifi-euy-vpn-lab").start();
   return START_NOT_STICKY;
@@ -116,6 +121,23 @@ public final class UsbVpnLab extends VpnService {
   return b.setSmallIcon(android.R.drawable.stat_sys_upload).setContentTitle("WiFi Euy · VPN lab")
       .setContentText("Uji USB WiFi sementara, ketuk untuk membuka").setContentIntent(open).setOngoing(true)
       .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,"Hentikan",stop).build()).build();
+ }
+ // The main-thread watchdog does not depend on the native RX/TX loop.
+ // Handler scheduling is not exact during sleep; every I/O also checks the
+ // elapsed-realtime budget, and the native clock includes suspend.
+ private final Runnable watchdog=new Runnable(){
+  @Override public void run(){
+   if(cancelled)return;
+   try{
+    if(expired()||matchingDevice()==null||VpnService.prepare(UsbVpnLab.this)!=null){
+     stopLab();return;
+    }
+   }catch(RuntimeException e){stopLab();return;}
+   main.postDelayed(this,1000);
+  }
+ };
+ private boolean expired(){
+  return hardDeadline>0&&SessionBudget.expired(SystemClock.elapsedRealtime(),hardDeadline,tunDeadline);
  }
  private void stopLab(){
   cancelled=true;closeTun();main.removeCallbacksAndMessages(null);
@@ -153,19 +175,21 @@ public final class UsbVpnLab extends VpnService {
  public void markRetryable(){retryable=true;}
  public int durationMs(){
   if(request==null)return 0;
-  int limit=request.extended?300000:45000;
-  return tunDeadline==0?limit:(int)Math.max(0,Math.min(limit,tunDeadline-SystemClock.elapsedRealtime()));
+  return SessionBudget.remaining(SystemClock.elapsedRealtime(),request.duration,hardDeadline,tunDeadline);
  }
  public synchronized boolean openTun(String ip,int prefix,String dns){
-  if(cancelled||tun!=null||durationMs()<5000||VpnService.prepare(this)!=null||(retries>0&&!isolated()))return false;
+  if(cancelled||expired()||tun!=null||durationMs()<5000||VpnService.prepare(this)!=null||(retries>0&&!isolated()))return false;
   try{
    tun=new Builder().setSession("WiFi Euy IPv4 lab").setMtu(1400)
       // USB radio is not an Android Network. Leave system default metadata;
       // do not advertise an empty underlying list (documented as no traffic).
       .addAddress(ip,prefix).addRoute("0.0.0.0",0).addDnsServer(dns).setBlocking(false).establish();
    if(tun==null)return false;
-   if(tunDeadline==0)tunDeadline=SystemClock.elapsedRealtime()+durationMs();
-   message="VPN IPv4 aktif (uji maks. "+(request.extended?"5 menit":"45 detik")+"). Internet belum terverifikasi.";
+   long now=SystemClock.elapsedRealtime();
+   tunDeadline=SessionBudget.firstTunDeadline(now,request.duration,hardDeadline,tunDeadline);
+   if(cancelled||SessionBudget.expired(now,hardDeadline,tunDeadline)){closeTun();return false;}
+   tunOpenedAt=now;
+   message="VPN IPv4 aktif (uji maks. "+SessionBudget.label(request.duration)+"). Internet belum terverifikasi.";
    httpsResult="HTTPS: tidak diminta.";
    if(request.checkHttps){
     https=new HttpsLab(this,ip,tunTx::get,tunRx::get);httpsResult="HTTPS: menunggu VPN.";https.start();
@@ -174,21 +198,23 @@ public final class UsbVpnLab extends VpnService {
   }catch(RuntimeException e){closeTun();return false;}
  }
  public synchronized byte[] readTun(){
+  if(expired()){cancelled=true;closeTun();return null;}
   if(cancelled||tun==null)return null;
-  try{int n=Os.read(tun.getFileDescriptor(),readBuffer,0,readBuffer.length);if(n<=0){cancelled=true;closeTun();return null;}tunTx.incrementAndGet();return Arrays.copyOf(readBuffer,n);}
+  try{int n=Os.read(tun.getFileDescriptor(),readBuffer,0,readBuffer.length);if(n<=0){cancelled=true;closeTun();return null;}tunTx.incrementAndGet();txBytes.addAndGet(n);return Arrays.copyOf(readBuffer,n);}
   catch(ErrnoException e){if(e.errno==OsConstants.EAGAIN||e.errno==OsConstants.EINTR)return null;cancelled=true;closeTun();return null;}
   catch(Exception e){cancelled=true;closeTun();return null;}
  }
  public synchronized boolean writeTun(byte[] packet){
+  if(expired()){cancelled=true;closeTun();return false;}
   if(cancelled||tun==null||packet==null||packet.length>1500)return false;
-  try{boolean ok=Os.write(tun.getFileDescriptor(),packet,0,packet.length)==packet.length;if(ok)tunRx.incrementAndGet();return ok;}
+  try{boolean ok=Os.write(tun.getFileDescriptor(),packet,0,packet.length)==packet.length;if(ok){tunRx.incrementAndGet();rxBytes.addAndGet(packet.length);}return ok;}
   catch(ErrnoException e){if(e.errno!=OsConstants.EAGAIN&&e.errno!=OsConstants.EINTR){cancelled=true;closeTun();}return false;}
   catch(Exception e){cancelled=true;closeTun();return false;}
  }
  public boolean stopped(){
   if(cancelled)return true;
   long now=SystemClock.elapsedRealtime();
-  if(tunDeadline>0&&now>=tunDeadline){cancelled=true;closeTun();return true;}
+  if(expired()){cancelled=true;closeTun();return true;}
   if(now>=nextCheck){
    nextCheck=now+500;
    updateEvidence();
@@ -198,11 +224,16 @@ public final class UsbVpnLab extends VpnService {
  }
  private synchronized void updateEvidence(){
   if(https!=null)httpsResult=https.result();
-  liveEvidence="TUN TX: "+tunTx.get()+" / RX: "+tunRx.get()+" paket"+(tun!=null?" · sisa uji "+Math.max(0,(tunDeadline-SystemClock.elapsedRealtime())/1000)+" dtk":"")+"\n"+httpsResult;
+  long now=SystemClock.elapsedRealtime();
+  long openMs=totalTunMs+(tunOpenedAt>0?Math.max(0,now-tunOpenedAt):0);
+  liveEvidence="TUN TX: "+tunTx.get()+" / RX: "+tunRx.get()+" paket"+
+   "\nByte TX: "+txBytes.get()+" / RX: "+rxBytes.get()+" · TUN aktif "+(openMs/1000)+" dtk"+
+   (tun!=null?" · sisa uji "+Math.max(0,(Math.min(hardDeadline,tunDeadline)-now)/1000)+" dtk":"")+"\n"+httpsResult;
  }
  public synchronized void closeTun(){
   if(https!=null){https.cancel();httpsResult=https.result();https=null;}
   if(tun!=null){try{tun.close();}catch(java.io.IOException ignored){}tun=null;}
+  if(tunOpenedAt>0){totalTunMs+=Math.max(0,SystemClock.elapsedRealtime()-tunOpenedAt);tunOpenedAt=0;}
   updateEvidence();
  }
 }
