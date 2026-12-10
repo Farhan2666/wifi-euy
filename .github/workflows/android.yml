@@ -27,6 +27,8 @@ jobs:
         run: bash scripts/test-core.sh
       - name: Build APK
         run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+      - name: Verify diagnostic APK excludes radio
+        run: python3 scripts/verify-apk.py diagnostic app/build/outputs/apk/debug/app-debug.apk
       - name: Upload lint report
         if: always()
         uses: actions/upload-artifact@v4
