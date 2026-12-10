@@ -22,6 +22,42 @@
 #include "station_lab.h"
 namespace {
 using Bytes = std::vector<uint8_t>;
+// The Java service owns the TUN descriptor and can close it on revoke/stop.
+// All JNI calls below execute on the same attached Java worker thread.
+class JavaTun final : public wifi_euy::TunPort {
+ JNIEnv* e_;jobject obj_;jmethodID open_,read_,write_,stop_,close_;
+ void check(){if(e_->ExceptionCheck()){e_->ExceptionClear();throw std::runtime_error("Android TUN I/O failed");}}
+public:
+ JavaTun(JNIEnv* e,jobject obj):e_(e),obj_(obj){
+  jclass c=e_->GetObjectClass(obj_);check();
+  open_=e_->GetMethodID(c,"openTun","(Ljava/lang/String;ILjava/lang/String;)Z");check();
+  read_=e_->GetMethodID(c,"readTun","()[B");check();
+  write_=e_->GetMethodID(c,"writeTun","([B)Z");check();
+  stop_=e_->GetMethodID(c,"stopped","()Z");check();
+  close_=e_->GetMethodID(c,"closeTun","()V");check();e_->DeleteLocalRef(c);
+ }
+ bool open(const wifi_euy::net::Offer& a) override{
+  int prefix=0;for(uint32_t m=a.mask;m&0x80000000u;m<<=1)++prefix;
+  auto ip=e_->NewStringUTF(wifi_euy::net::ip(a.address).c_str());check();
+  auto dns=e_->NewStringUTF(wifi_euy::net::ip(a.dns).c_str());check();
+  bool ok=e_->CallBooleanMethod(obj_,open_,ip,prefix,dns);e_->DeleteLocalRef(ip);e_->DeleteLocalRef(dns);check();return ok;
+ }
+ wifi_euy::net::Bytes read() override{
+  auto b=static_cast<jbyteArray>(e_->CallObjectMethod(obj_,read_));check();if(!b)return {};
+  jsize n=e_->GetArrayLength(b);if(n<0||n>1500){e_->DeleteLocalRef(b);throw std::runtime_error("Invalid TUN packet");}
+  wifi_euy::net::Bytes v(n);if(n)e_->GetByteArrayRegion(b,0,n,reinterpret_cast<jbyte*>(v.data()));
+  e_->DeleteLocalRef(b);check();return v;
+ }
+ bool write(const wifi_euy::net::Bytes& p) override{
+  auto b=e_->NewByteArray(static_cast<jsize>(p.size()));check();
+  if(!b)throw std::runtime_error("TUN allocation failed");
+  e_->SetByteArrayRegion(b,0,static_cast<jsize>(p.size()),reinterpret_cast<const jbyte*>(p.data()));check();
+  bool ok=e_->CallBooleanMethod(obj_,write_,b);e_->DeleteLocalRef(b);check();return ok;
+ }
+ bool stopped() override{bool x=e_->CallBooleanMethod(obj_,stop_);check();return x;}
+ void close() noexcept override{e_->CallVoidMethod(obj_,close_);if(e_->ExceptionCheck())e_->ExceptionClear();}
+};
+
 std::mutex radio_session;
 struct UsbSession {
  int fd=-1;libusb_context* ctx=nullptr;libusb_device_handle* handle=nullptr;bool claimed=false;
@@ -112,7 +148,7 @@ Java_com_euy_wifi_NativeRadio_nativeScan(JNIEnv* env,jclass,jint fd,jint vid,jin
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_euy_wifi_NativeRadio_nativeJoin(JNIEnv* env,jclass,jint fd,jint vid,jint pid,jint channel,
-                                       jbyteArray ssid,jbyteArray bssid,jbyteArray password){
+                                       jbyteArray ssid,jbyteArray bssid,jbyteArray password,jobject tunnel){
  try{
    std::unique_lock<std::mutex> one(radio_session,std::try_to_lock);
    if(!one.owns_lock())throw std::runtime_error("Another USB radio session is active");
@@ -134,8 +170,10 @@ Java_com_euy_wifi_NativeRadio_nativeJoin(JNIEnv* env,jclass,jint fd,jint vid,jin
    auto radio=driver.CreateRadio(usb.handle,usb.ctx,nullptr,cfg);
    if(!radio)throw std::runtime_error("Driver rejected adapter");
    if(!radio->GetAdapterCaps().station_mode_ok)throw std::runtime_error("Station capability not reported; refusing to transmit");
+   std::unique_ptr<JavaTun> tun;
+   if(tunnel)tun=std::make_unique<JavaTun>(env,tunnel);
    auto result=wifi_euy::join_test(*radio,static_cast<uint8_t>(channel),name,mac,
-                      reinterpret_cast<const char*>(pass.bytes.data()));
+                      reinterpret_cast<const char*>(pass.bytes.data()),tun.get());
    return env->NewStringUTF(result.c_str());
  }catch(const std::exception& e){
    std::string message=e.what();for(char& c:message)if(static_cast<unsigned char>(c)>127)c='?';

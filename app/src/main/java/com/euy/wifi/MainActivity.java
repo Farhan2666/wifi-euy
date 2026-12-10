@@ -14,7 +14,7 @@ public final class MainActivity extends Activity {
  private static final String ACTION="com.euy.wifi.USB_PERMISSION";
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
  private final Handler handler=new Handler(Looper.getMainLooper());
- private UsbManager manager;private LinearLayout list;private TextView status,report;private Button refresh;private Spinner channelPicker;private int pendingChannel;
+ private UsbManager manager;private LinearLayout list;private TextView status,report;private Button refresh;private Spinner channelPicker;private int pendingChannel;private static final int VPN_CONSENT=700;private UsbVpnLab.Request vpnRequest;private Button stopVpn;private String vpnSeen="";
  private String pending,token;private PendingIntent permissionIntent;private boolean busy,destroyed;private int requestCode;
  private Set<String> names=Collections.emptySet();
  private static final int TEAL=Color.rgb(8,126,120),INK=Color.rgb(20,40,47);
@@ -22,26 +22,26 @@ public final class MainActivity extends Activity {
  if(!ACTION.equals(i.getAction())||pending==null||token==null||!token.equals(i.getStringExtra("token")))return;
  UsbDevice d=manager.getDeviceList().get(pending);int channel=pendingChannel;clearRequest();if(d==null||!manager.hasPermission(d)){setBusy(false);status.setText("Izin ditolak atau adapter dilepas.");return;}startProbe(d,channel);
  }};
- private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
+ private final Runnable poll=new Runnable(){public void run(){if(destroyed)return;Set<String> current=new HashSet<>(manager.getDeviceList().keySet());String vs=UsbVpnLab.status();if(!vs.equals(vpnSeen)){vpnSeen=vs;if(!busy&&!UsbVpnLab.report().isEmpty())report.setText(UsbVpnLab.report());render();}if(!current.equals(names)){if(pending!=null&&!current.contains(pending)){clearRequest();setBusy(false);}render();}handler.postDelayed(this,1200);}};
  @Override public void onCreate(Bundle b){super.onCreate(b);manager=(UsbManager)getSystemService(USB_SERVICE);makeUi();IntentFilter f=new IntentFilter(ACTION);ContextCompat.registerReceiver(this,receiver,f,ContextCompat.RECEIVER_NOT_EXPORTED);render();}
  @Override protected void onResume(){super.onResume();handler.removeCallbacks(poll);handler.post(poll);}
  @Override protected void onPause(){handler.removeCallbacks(poll);super.onPause();}
- @Override protected void onDestroy(){destroyed=true;clearRequest();handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);worker.shutdownNow();super.onDestroy();}
+ @Override protected void onDestroy(){destroyed=true;if(vpnRequest!=null){vpnRequest.wipe();vpnRequest=null;}clearRequest();handler.removeCallbacksAndMessages(null);unregisterReceiver(receiver);worker.shutdownNow();super.onDestroy();}
  private int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
  private TextView text(String s,int size,int color,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);if(bold)t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);t.setPadding(0,dp(5),0,dp(5));return t;}
  private Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setOnClickListener(v->r.run());return b;}
  private void makeUi(){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(22),dp(18),dp(22),dp(24));scroll.addView(root);setContentView(scroll);
- root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.4.0-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. Tanpa root.",16,INK,false));
- status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif dan uji WPA2 + DHCP/ARP melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
+ root.addView(text("WiFi Euy",32,INK,true));root.addView(text("EXTERNAL WI-FI LAB / v0.5.0-alpha",12,TEAL,true));root.addView(text("Uji adapter USB WiFi melalui OTG. Tanpa root.",16,INK,false));
+ status=text("Memeriksa USB host...",16,TEAL,true);root.addView(status);refresh=button("Segarkan daftar adapter",this::render);root.addView(refresh);stopVpn=button("Hentikan VPN lab",()->{UsbVpnLab.cancel(this);render();});stopVpn.setVisibility(NativeRadio.available()?android.view.View.VISIBLE:android.view.View.GONE);root.addView(stopVpn);root.addView(text(NativeRadio.available()?"Radio lab: scan pasif dan uji WPA2 + DHCP/ARP + VPN IPv4 melalui dongle USB (eksperimental).":"Radio lab belum disertakan dalam APK diagnostik ini.",14,INK,false));channelPicker=new Spinner(this);List<String> channels=new ArrayList<>();for(int ch=1;ch<=11;ch++)channels.add("Channel "+ch+" (2.4 GHz)");ArrayAdapter<String> ca=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,channels);ca.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);channelPicker.setAdapter(ca);channelPicker.setSelection(5);channelPicker.setEnabled(NativeRadio.available());root.addView(channelPicker);list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);root.addView(list);
  root.addView(text("Hasil diagnostik",20,INK,true));report=text("Belum ada pengujian.",14,INK,false);report.setTypeface(android.graphics.Typeface.MONOSPACE);report.setTextIsSelectable(true);root.addView(report);
  root.addView(button("Salin hasil diagnostik",()->{android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("WiFi Euy diagnostic",report.getText()));Toast.makeText(this,"Hasil disalin",Toast.LENGTH_SHORT).show();}));
- root.addView(text("Build radio lab: scan pasif dan uji WPA2 + DHCP/ARP sementara pada router sendiri. Belum VPN atau internet.",14,INK,false));}
- private void setBusy(boolean b){busy=b;refresh.setEnabled(!b);channelPicker.setEnabled(!b&&NativeRadio.available());for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(!b);}
+ root.addView(text("Build radio lab: uji VPN IPv4 opsional dan sementara. Saat VPN aktif, lalu lintas dapat terputus. Internet belum terverifikasi. Matikan data seluler dan WiFi internal sebelum uji.",14,INK,false));}
+ private void setBusy(boolean b){busy=b;boolean blocked=b||UsbVpnLab.active();refresh.setEnabled(!blocked);channelPicker.setEnabled(!blocked&&NativeRadio.available());stopVpn.setEnabled(UsbVpnLab.active());for(int i=0;i<list.getChildCount();i++)list.getChildAt(i).setEnabled(!blocked);}
  private void render(){Map<String,UsbDevice> devices=manager.getDeviceList();names=new HashSet<>(devices.keySet());list.removeAllViews();boolean host=getPackageManager().hasSystemFeature(PackageManager.FEATURE_USB_HOST);
- if(!busy)status.setText(!host?"USB host tidak dilaporkan sistem.":devices.isEmpty()?"Belum ada USB terdeteksi. Colok adapter via OTG.":devices.size()+" perangkat USB terdeteksi.");
- List<UsbDevice> sorted=new ArrayList<>(devices.values());Collections.sort(sorted,(a,b)->a.getDeviceName().compareTo(b.getDeviceName()));for(UsbDevice d:sorted){Button b=button(Chipset.id(d.getVendorId(),d.getProductId())+" | "+Chipset.identify(d.getVendorId(),d.getProductId()).label+"\nUji akses USB",()->request(d,0));b.setEnabled(!busy);list.addView(b);if(NativeRadio.available()&&NativeRadio.supports(d)){Button s=button("Scan pasif via USB (lab)",()->request(d,channelPicker.getSelectedItemPosition()+1));s.setEnabled(!busy);list.addView(s);Button j=button("Uji koneksi WPA2 + DHCP (lab)",()->request(d,-(channelPicker.getSelectedItemPosition()+1)));j.setEnabled(!busy);list.addView(j);}}}
+ if(!busy)status.setText(UsbVpnLab.active()?UsbVpnLab.status():!host?"USB host tidak dilaporkan sistem.":devices.isEmpty()?"Belum ada USB terdeteksi. Colok adapter via OTG.":devices.size()+" perangkat USB terdeteksi.");
+ List<UsbDevice> sorted=new ArrayList<>(devices.values());Collections.sort(sorted,(a,b)->a.getDeviceName().compareTo(b.getDeviceName()));for(UsbDevice d:sorted){Button b=button(Chipset.id(d.getVendorId(),d.getProductId())+" | "+Chipset.identify(d.getVendorId(),d.getProductId()).label+"\nUji akses USB",()->request(d,0));b.setEnabled(!busy&&!UsbVpnLab.active());list.addView(b);if(NativeRadio.available()&&NativeRadio.supports(d)){Button s=button("Scan pasif via USB (lab)",()->request(d,channelPicker.getSelectedItemPosition()+1));s.setEnabled(!busy&&!UsbVpnLab.active());list.addView(s);Button j=button("Uji koneksi WPA2 + DHCP (lab)",()->request(d,-(channelPicker.getSelectedItemPosition()+1)));j.setEnabled(!busy&&!UsbVpnLab.active());list.addView(j);}}setBusy(busy);}
  private void clearRequest(){pendingChannel=0;pending=null;token=null;if(permissionIntent!=null){permissionIntent.cancel();permissionIntent=null;}}
- private void request(UsbDevice d,int channel){if(busy||!manager.getDeviceList().containsKey(d.getDeviceName()))return;setBusy(true);status.setText("Memeriksa akses adapter...");if(manager.hasPermission(d)){startProbe(d,channel);return;}pending=d.getDeviceName();pendingChannel=channel;
+ private void request(UsbDevice d,int channel){if(busy||UsbVpnLab.active()||!manager.getDeviceList().containsKey(d.getDeviceName()))return;setBusy(true);status.setText("Memeriksa akses adapter...");if(manager.hasPermission(d)){startProbe(d,channel);return;}pending=d.getDeviceName();pendingChannel=channel;
  try{token=UUID.randomUUID().toString();final String expected=token;Intent callback=new Intent(ACTION).setPackage(getPackageName()).putExtra("token",token);permissionIntent=PendingIntent.getBroadcast(this,++requestCode,callback,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT);manager.requestPermission(d,permissionIntent);handler.postDelayed(()->{if(expected.equals(token)){clearRequest();setBusy(false);status.setText("Waktu izin habis. Coba lagi.");}},60000);}
  catch(RuntimeException e){clearRequest();setBusy(false);status.setText("Permintaan izin gagal: "+e.getClass().getSimpleName());}}
  private void startProbe(UsbDevice d,int channel){if(channel<0){joinDialog(d,-channel);return;}setBusy(true);status.setText(channel==0?"Menguji descriptor dan akses USB...":"Inisialisasi radio dan scan pasif channel "+channel+"...");worker.execute(()->{String result;try{result=channel==0?UsbProbe.inspect(manager,d):NativeRadio.scan(manager,d,channel);}catch(RuntimeException e){result="Pengujian gagal: "+e.getClass().getSimpleName()+": "+String.valueOf(e.getMessage());}final String output=result;handler.post(()->{if(destroyed)return;report.setText(output);setBusy(false);render();status.setText("Uji selesai. Periksa hasil; internet belum aktif.");});});}
@@ -56,8 +56,9 @@ public final class MainActivity extends Activity {
   secret.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(63)});
   if(Build.VERSION.SDK_INT>=26)secret.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
   form.addView(secret);
+  CheckBox vpn=new CheckBox(this);vpn.setText("Uji VPN IPv4 (maks. 45 detik setelah DHCP)");form.addView(vpn);
   AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Uji WPA2 · channel "+channel)
-   .setMessage("Hanya jaringan yang kamu miliki atau diizinkan. Masukkan BSSID dari hasil scan pada channel yang sama. Uji akan mencoba DHCP dan ARP gateway, lalu menutup koneksi. Internet tidak dialihkan.")
+   .setMessage("Hanya jaringan yang kamu miliki atau diizinkan. Masukkan BSSID dari hasil scan pada channel yang sama. Uji DHCP/ARP saja jika opsi VPN tidak dicentang. Opsi VPN dapat mengalihkan trafik perangkat sementara dan menggantikan VPN lain. Matikan WiFi internal dan data seluler untuk uji sebenarnya.")
    .setView(form).setNegativeButton("Batal",(x,y)->{}).setPositiveButton("Uji",null).create();
   final boolean[] submitted={false};
   dialog.setOnDismissListener(x->{secret.getText().clear();if(!submitted[0])setBusy(false);});
@@ -69,7 +70,14 @@ public final class MainActivity extends Activity {
     pass=com.euy.wifi.core.StationInput.password(secret.getText());
     com.euy.wifi.core.StationInput.validateSsid(name);
     final byte[] credentials=pass;
-    submitted[0]=true;dialog.dismiss();status.setText("Uji WPA2, DHCP dan ARP via USB…");
+    submitted[0]=true;dialog.dismiss();
+    if(vpn.isChecked()){
+     vpnRequest=new UsbVpnLab.Request(d,channel,name,target,credentials);
+     try{Intent consent=android.net.VpnService.prepare(this);if(consent!=null)startActivityForResult(consent,VPN_CONSENT);else launchVpn();}
+     catch(RuntimeException e){vpnRequest.wipe();vpnRequest=null;setBusy(false);status.setText("Izin VPN gagal.");}
+     return;
+    }
+    status.setText("Uji WPA2, DHCP dan ARP via USB…");
     try{worker.execute(()->{
      String result;
      try{result=NativeRadio.join(manager,d,channel,name,target,credentials);}
@@ -80,5 +88,19 @@ public final class MainActivity extends Activity {
    }catch(IllegalArgumentException e){if(pass!=null)Arrays.fill(pass,(byte)0);secret.setError(e.getMessage());}
   }));
   dialog.show();
+ }
+
+ private void launchVpn(){
+  UsbVpnLab.Request p=vpnRequest;vpnRequest=null;
+  if(p==null){setBusy(false);return;}
+  boolean ok=UsbVpnLab.launch(this,p);setBusy(false);render();
+  if(!ok)status.setText("VPN lab tidak dapat dimulai.");
+ }
+ @Override protected void onActivityResult(int code,int result,Intent data){
+  super.onActivityResult(code,result,data);
+  if(code==VPN_CONSENT){
+   if(result==RESULT_OK)launchVpn();
+   else{if(vpnRequest!=null)vpnRequest.wipe();vpnRequest=null;setBusy(false);status.setText("Izin VPN dibatalkan.");}
+  }
  }
 }

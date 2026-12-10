@@ -32,12 +32,15 @@ final class NativeRadio {
  private static native byte[][] nativeScan(int fd,int vid,int pid,int channel);
 
  static String join(UsbManager manager,UsbDevice d,int channel,byte[] ssid,byte[] bssid,byte[] password){
+  return join(manager,d,channel,ssid,bssid,password,null);
+ }
+ static String join(UsbManager manager,UsbDevice d,int channel,byte[] ssid,byte[] bssid,byte[] password,UsbVpnLab tunnel){
   if(!AVAILABLE||!supports(d)||channel<1||channel>11)throw new IllegalStateException("Unsupported adapter or radio lab");
   if(!manager.hasPermission(d))throw new SecurityException("USB permission missing");
   UsbDeviceConnection c=manager.openDevice(d);
   if(c==null)throw new IllegalStateException("Cannot open USB device");
-  try{return nativeJoin(c.getFileDescriptor(),d.getVendorId(),d.getProductId(),channel,ssid,bssid,password);}
+  try{return nativeJoin(c.getFileDescriptor(),d.getVendorId(),d.getProductId(),channel,ssid,bssid,password,tunnel);}
   finally{c.close();}
  }
- private static native String nativeJoin(int fd,int vid,int pid,int channel,byte[] ssid,byte[] bssid,byte[] password);
+ private static native String nativeJoin(int fd,int vid,int pid,int channel,byte[] ssid,byte[] bssid,byte[] password,UsbVpnLab tunnel);
 }

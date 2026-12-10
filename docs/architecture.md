@@ -12,3 +12,6 @@ Native passive radio integration has been written but not yet compiled/tested on
 
 ## v0.4
 The short station lab now attempts encrypted DHCP and ARP conflict/gateway checks (see network-lab.md), with no persistent link or Android routing. Build and physical validation pending.
+
+## v0.5
+Temporary IPv4-only VPN via Android TUN, userspace Ethernet/ARP bridge, software CCMP, USB radio. The native build is opt-in. No persistent link or verified end-to-end internet; rekeys terminate the lab.

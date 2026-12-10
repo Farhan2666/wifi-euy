@@ -1,1 +1,1 @@
-v0.3 diagnostic CI run #6 (48545160338) passed. Radio lab run #2 (48545160343): station-core including Mbed TLS vectors passed; ARM64 build failed in unrelated upstream examples/dwelltx because it includes libusb-1.0/libusb.h. v0.4 restricts Gradle to wifi_radio target and adds encrypted DHCP/ARP test. New CI and physical tests pending.
+v0.4 commit 72cba9e: diagnostic build 48546236073 PASS; radio lab 48546235678 PASS (station-core and ARM64 Android build/lint). No hardware validation. v0.5 IPv4 VPN lab added; CI pending.

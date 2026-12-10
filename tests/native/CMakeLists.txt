@@ -16,3 +16,7 @@ add_test(NAME station_crypto_vectors COMMAND crypto_vectors)
 add_executable(net_vectors net_vectors.cpp)
 target_include_directories(net_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
 add_test(NAME dhcp_arp_vectors COMMAND net_vectors)
+
+add_executable(ip_bridge_vectors ip_bridge_vectors.cpp)
+target_include_directories(ip_bridge_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
+add_test(NAME ip_bridge_vectors COMMAND ip_bridge_vectors)

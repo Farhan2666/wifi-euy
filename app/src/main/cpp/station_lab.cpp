@@ -3,6 +3,7 @@
 // Reuses Devourer's StationSm and BssTable, not its privileged Linux TAP.
 #include "station_lab.h"
 #include "protected_lab.h"
+#include "ip_bridge.h"
 #include "RxPacket.h"
 #include "RadiotapBuilder.h"
 #include "sta/BssTable.h"
@@ -78,7 +79,7 @@ struct Identity {
 };
 }
 std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
-                      const std::array<uint8_t,6>& target,const char* password){
+                      const std::array<uint8_t,6>& target,const char* password,TunPort* tun){
  if(channel<1||channel>11||!radio.GetAdapterCaps().station_mode_ok)throw std::runtime_error("Station mode refused");
  radio.InitWrite(SelectedChannel{channel,0,CHANNEL_WIDTH_20});
  std::array<uint8_t,6> own{};
@@ -91,7 +92,9 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  SeqCounter seq;RxQueue queue;
  Identity arm{radio};RxWorker rx(radio,queue,target,own);
  const auto start=Clock::now();auto now=[&](){return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());};
- unsigned sent=0,send_fail=0,heard=0;bool joined=false,network_started=false,m4_submitted=false;
+ unsigned sent=0,send_fail=0,heard=0,tun_drops=0;bool joined=false,network_started=false,m4_submitted=false;
+ std::optional<net::IpBridge> bridge;uint32_t vpn_until=0;
+ struct CloseTun {TunPort* port;~CloseTun(){if(port)port->close();}} close_tun{tun};
  auto send=[&](const Frame& mpdu){
   Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
   if(!radio.send_packet(air.data(),air.size())){++send_fail;return false;}++sent;return true;
@@ -103,10 +106,15 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    if(send(mpdu)&&sm.keyed())m4_submitted=true;
   }
  };
+ auto protected_send=[&](const Frame& eth){
+  auto mpdu=link.transmit(eth,seq.next());if(mpdu.empty())throw std::runtime_error("CCMP transmit refused");
+  return send(mpdu);
+ };
  std::string outcome="BSS not observed or unsupported WPA2 parameters";unsigned status=0,reason=0;
  try{
   uint32_t network_at=0;
-  while(now()<23000&&!queue.ended.load()){
+  while((bridge?now()<vpn_until:now()<23000)&&!queue.ended.load()){
+   if(tun&&tun->stopped()){outcome="VPN test stopped";break;}
    std::deque<Frame> batch;{std::lock_guard<std::mutex> lk(queue.mu);batch.swap(queue.frames);}
    for(auto& f:batch){
     if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(table.observe(f.data(),f.size(),-50,channel,now()))++heard;}
@@ -115,7 +123,14 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
      if(network_started){
       if(!sm.keyed())throw std::runtime_error("WPA2 association lost");
       link.keys();
-      auto eth=link.receive(f);if(!eth.empty())dhcp.receive(eth,now()-network_at);
+      auto eth=link.receive(f);
+      if(!eth.empty()){
+       if(bridge){
+        auto result=bridge->receive(eth,now());
+        if(!result.ip.empty()&&!tun->write(result.ip))++tun_drops;
+        for(const auto& e:result.air)protected_send(e);
+       }else dhcp.receive(eth,now()-network_at);
+      }
      }
     }
    }
@@ -135,11 +150,29 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
     if(sm.state()==StationSm::State::Failed){outcome="Station protocol failed";break;}
     if(sm.keyed()&&m4_submitted){
      if(!network_started){link.keys();network_started=true;network_at=now();}
-     if(dhcp.done()){outcome=dhcp.state()==net::DhcpLab::State::Ready?"Encrypted DHCP and gateway ARP completed; internet not verified":"WPA2 key installed; DHCP/ARP test failed";break;}
-     auto eth=dhcp.tick(now()-network_at);
-     if(!eth.empty()){auto mpdu=link.transmit(eth,seq.next());if(mpdu.empty())throw std::runtime_error("CCMP transmit refused");send(mpdu);}
-     if(now()-network_at>=15000){outcome="DHCP/ARP deadline reached";break;}
-     outcome="WPA2 key installed; DHCP/ARP incomplete";
+     if(!bridge&&dhcp.done()){
+      if(dhcp.state()!=net::DhcpLab::State::Ready){outcome="WPA2 key installed; DHCP/ARP test failed";break;}
+      if(!tun){outcome="Encrypted DHCP and gateway ARP completed; internet not verified";break;}
+      auto lease=dhcp.lease();if(!net::ip_unicast(lease.dns))throw std::runtime_error("No usable DHCP DNS; refusing VPN");
+      uint64_t safe_end=uint64_t(network_at)+uint64_t(lease.lease)*1000-5000;
+      if(safe_end<=uint64_t(now())+5000)throw std::runtime_error("Lease too short for VPN lab");
+      vpn_until=static_cast<uint32_t>(std::min<uint64_t>(safe_end,uint64_t(now())+45000));
+      bridge.emplace(own,lease,dhcp.gateway_mac());
+      if(!tun->open(lease))throw std::runtime_error("Android VPN establishment refused");
+      outcome="VPN IPv4 lab session ended; external internet not verified";
+     }
+     if(bridge){
+      for(unsigned i=0;i<8;++i){
+       auto packet=tun->read();if(packet.empty())break;
+       for(const auto& e:bridge->from_tun(std::move(packet),now()))protected_send(e);
+      }
+      for(const auto& e:bridge->tick(now()))protected_send(e);
+     }else{
+      auto eth=dhcp.tick(now()-network_at);
+      if(!eth.empty())protected_send(eth);
+      if(now()-network_at>=15000){outcome="DHCP/ARP deadline reached";break;}
+      outcome="WPA2 key installed; DHCP/ARP incomplete";
+     }
     }else if(now()>=8500){outcome="WPA2 test timed out";break;}
    }
    std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -148,6 +181,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
   if(queue.fault.load())outcome="Radio RX error";
   else if(queue.ended.load())outcome="Radio RX ended";
  }catch(const std::exception& e){outcome=std::string("Station test stopped: ")+e.what();}catch(...){outcome="Station test I/O or protocol error";}
+ if(tun)tun->close();
  // Leave only the AP we explicitly joined. Close RX before clearing identity.
  bool leave_ok=true;
  if(joined)try{sm.leave();drain();}catch(...){leave_ok=false;}
@@ -158,6 +192,6 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    "\nTX rejected: "+std::to_string(send_fail)+"\nRX queue drops: "+std::to_string(queue.drops.load())+
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
    "\nIdentity restored: "+(restored?"yes":"NO")+
-   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+"\n"+dhcp.report()+"\nTest ended. No VPN, internet, or persistent association. DHCP lease may remain on router until expiry.";
+   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
 }
 }
