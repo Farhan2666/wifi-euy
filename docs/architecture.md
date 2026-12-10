@@ -9,3 +9,6 @@ Target: stock Redmi Note 8 (ginkgo), no root, ordinary USB Wi-Fi adapter. Exact 
 6. Release: test speed, latency, temperature, power, reconnect and 30-minute stability. Review licensing before distribution.
 
 Native passive radio integration has been written but not yet compiled/tested on hardware. The v0.3 short station association experiment uses upstream StationSm and Mbed TLS, but has no data plane. IP and VPN milestones remain open.
+
+## v0.4
+The short station lab now attempts encrypted DHCP and ARP conflict/gateway checks (see network-lab.md), with no persistent link or Android routing. Build and physical validation pending.

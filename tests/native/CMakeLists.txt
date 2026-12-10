@@ -12,3 +12,7 @@ target_include_directories(crypto_vectors PRIVATE "${DEPS}/devourer/src" "${CMAK
 target_link_libraries(crypto_vectors PRIVATE mbedcrypto)
 enable_testing()
 add_test(NAME station_crypto_vectors COMMAND crypto_vectors)
+
+add_executable(net_vectors net_vectors.cpp)
+target_include_directories(net_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
+add_test(NAME dhcp_arp_vectors COMMAND net_vectors)

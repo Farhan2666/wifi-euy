@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Single, explicit infrastructure WPA2 association attempt; no IP data plane.
+// Bounded infrastructure WPA2, protected DHCP and gateway ARP experiment.
 // Reuses Devourer's StationSm and BssTable, not its privileged Linux TAP.
 #include "station_lab.h"
+#include "protected_lab.h"
 #include "RxPacket.h"
 #include "RadiotapBuilder.h"
 #include "sta/BssTable.h"
@@ -21,7 +22,7 @@ namespace {
 using namespace devourer::sta;
 using Clock=std::chrono::steady_clock;
 using Frame=std::vector<uint8_t>;
-void random_nonce(Secret<32>& nonce){
+template<size_t N> void random_nonce(Secret<N>& nonce){
  int fd=open("/dev/urandom",O_RDONLY|O_CLOEXEC);if(fd<0)throw std::runtime_error("OS entropy unavailable");
  size_t pos=0;while(pos<nonce.bytes.size()){
   ssize_t n=read(fd,nonce.bytes.data()+pos,nonce.bytes.size()-pos);
@@ -43,12 +44,18 @@ public:
     const uint8_t* f=p.Data.data();
     if(std::memcmp(f+10,target.data(),6)!=0)return;
     if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(n<36)return;}
-    else if(std::memcmp(f+4,own.data(),6)!=0)return;
-    else if(f[0]!=kFcAuth&&f[0]!=kFcAssocResp&&f[0]!=kFcDeauth&&f[0]!=kFcDisassoc){
-      // Only unprotected EAPOL in the initial handshake, never other payload.
-      if((f[0]!=kFcData&&!is_qos_data(f[0]))||(f[1]&kFcProtected))return;
-      size_t h=data_hdr_len(f[0],f[1]);
-      if(n<h+8||!is_ethertype_snap(f+h,n-h)||f[h+6]!=0x88||f[h+7]!=0x8e)return;
+    else {
+      bool ours=std::memcmp(f+4,own.data(),6)==0;
+      bool group=(f[4]&1)!=0;
+      if(!ours&&!group)return;
+      if(f[0]==kFcAuth||f[0]==kFcAssocResp||f[0]==kFcDeauth||f[0]==kFcDisassoc){if(!ours)return;}
+      else {
+       if(f[0]!=kFcData&&!is_qos_data(f[0]))return;
+       if(!(f[1]&kFcProtected)){
+        size_t h=data_hdr_len(f[0],f[1]);
+        if(!ours||n<h+8||!is_ethertype_snap(f+h,n-h)||f[h+6]!=0x88||f[h+7]!=0x8e)return;
+       }
+      }
     }
     std::lock_guard<std::mutex> lock(q.mu);
     if(q.frames.size()<128)q.frames.emplace_back(f,f+n);else q.drops++;
@@ -79,29 +86,38 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  StationCrypto crypto;StationSm sm;BssTable table;table.set_wanted(ssid);
  if(!sm.configure(crypto,ssid,password,own.data()))throw std::runtime_error("WPA2 configuration refused");
  Secret<32> nonce;random_nonce(nonce);
+ Secret<4> txid;random_nonce(txid);net::DhcpLab dhcp(own,net::u32(txid.bytes.data()));ProtectedLab link(crypto,sm,own,target);
  auto rt=devourer::build_stream_radiotap(devourer::parse_tx_mode_str("6M"),false);
  SeqCounter seq;RxQueue queue;
  Identity arm{radio};RxWorker rx(radio,queue,target,own);
  const auto start=Clock::now();auto now=[&](){return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());};
- unsigned sent=0,send_fail=0,heard=0;bool joined=false,keyed=false,m4_submitted=false;
+ unsigned sent=0,send_fail=0,heard=0;bool joined=false,network_started=false,m4_submitted=false;
+ auto send=[&](const Frame& mpdu){
+  Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
+  if(!radio.send_packet(air.data(),air.size())){++send_fail;return false;}++sent;return true;
+ };
  auto drain=[&](){
   Frame mpdu;
   while(sm.pop_tx(&mpdu)){
    assign_seq(mpdu,seq.next());
-   Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
-   if(!radio.send_packet(air.data(),air.size())){++send_fail;continue;}
-   ++sent;
-   if(sm.keyed())m4_submitted=true;
+   if(send(mpdu)&&sm.keyed())m4_submitted=true;
   }
  };
  std::string outcome="BSS not observed or unsupported WPA2 parameters";unsigned status=0,reason=0;
  try{
-  uint32_t keyed_at=0;
-  while(now()<9000&&!queue.ended.load()){
+  uint32_t network_at=0;
+  while(now()<23000&&!queue.ended.load()){
    std::deque<Frame> batch;{std::lock_guard<std::mutex> lk(queue.mu);batch.swap(queue.frames);}
    for(auto& f:batch){
     if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(table.observe(f.data(),f.size(),-50,channel,now()))++heard;}
-    if(joined)sm.on_rx(f.data(),f.size(),now());
+    if(joined){
+     sm.on_rx(f.data(),f.size(),now());
+     if(network_started){
+      if(!sm.keyed())throw std::runtime_error("WPA2 association lost");
+      link.keys();
+      auto eth=link.receive(f);if(!eth.empty())dhcp.receive(eth,now()-network_at);
+     }
+    }
    }
    if(!joined){
     const BssEntry* b=table.find(target.data());
@@ -115,16 +131,23 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    }
    if(joined){
     sm.tick(now());drain();
-    if(sm.keyed()&&m4_submitted){if(!keyed){keyed=true;keyed_at=now();}if(now()-keyed_at>=350){outcome="Local WPA2 key installed; final frame submitted (AP confirmation not measured)";break;}}
+
     if(sm.state()==StationSm::State::Failed){outcome="Station protocol failed";break;}
-    if(now()>=8500)outcome="WPA2 test timed out";
+    if(sm.keyed()&&m4_submitted){
+     if(!network_started){link.keys();network_started=true;network_at=now();}
+     if(dhcp.done()){outcome=dhcp.state()==net::DhcpLab::State::Ready?"Encrypted DHCP and gateway ARP completed; internet not verified":"WPA2 key installed; DHCP/ARP test failed";break;}
+     auto eth=dhcp.tick(now()-network_at);
+     if(!eth.empty()){auto mpdu=link.transmit(eth,seq.next());if(mpdu.empty())throw std::runtime_error("CCMP transmit refused");send(mpdu);}
+     if(now()-network_at>=15000){outcome="DHCP/ARP deadline reached";break;}
+     outcome="WPA2 key installed; DHCP/ARP incomplete";
+    }else if(now()>=8500){outcome="WPA2 test timed out";break;}
    }
    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   status=sm.status();reason=static_cast<unsigned>(sm.fail_reason());
   if(queue.fault.load())outcome="Radio RX error";
   else if(queue.ended.load())outcome="Radio RX ended";
- }catch(...){outcome="Station test I/O or protocol error";}
+ }catch(const std::exception& e){outcome=std::string("Station test stopped: ")+e.what();}catch(...){outcome="Station test I/O or protocol error";}
  // Leave only the AP we explicitly joined. Close RX before clearing identity.
  bool leave_ok=true;
  if(joined)try{sm.leave();drain();}catch(...){leave_ok=false;}
@@ -135,6 +158,6 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    "\nTX rejected: "+std::to_string(send_fail)+"\nRX queue drops: "+std::to_string(queue.drops.load())+
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
    "\nIdentity restored: "+(restored?"yes":"NO")+
-   "\nTest ended. No DHCP, VPN, Internet, or persistent association.";
+   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+"\n"+dhcp.report()+"\nTest ended. No VPN, internet, or persistent association. DHCP lease may remain on router until expiry.";
 }
 }

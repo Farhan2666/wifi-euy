@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.3.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
+**v0.4.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
 
 Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on stock Android without root. No ESP32, firmware modification, server, or subscription.
 
@@ -39,3 +39,6 @@ GitHub Actions workflow also runs these tests and builds/uploads a debug APK art
 ## Remaining engineering milestones
 
 See [technical plan](docs/architecture.md) and [upstream resources](docs/resources.md). The native passive scan integration is experimental and unverified on hardware. The WPA2 association experiment is implemented but unverified. Protected traffic forwarding, DHCP, network bridge and VPN remain unimplemented. The project is independent from Mirror Euy.
+
+## v0.4 network lab
+See [encrypted DHCP/ARP experiment](docs/network-lab.md). The source-only native lab now attempts DHCP and gateway ARP over software CCMP, then disconnects. No persistent IP stack or VPN. Latest diagnostic and radio CI are independently tracked.
