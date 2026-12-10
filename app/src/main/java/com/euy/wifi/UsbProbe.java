@@ -30,7 +30,10 @@ final class UsbProbe {
   catch(IllegalArgumentException e){r.append("MT7601U endpoint layout mismatch: ").append(e.getMessage()).append('\n');}
  }
  ProbeEngine.Result result=ProbeEngine.probe(profile,(t,q,v,i,d,ms)->c.controlTransfer(t,q,v,i,d,d.length,ms));
- return r.append(result.status).append(": ").append(result.detail).toString();
+ r.append(result.status).append(": ").append(result.detail);
+ if(profile==Chipset.Profile.MT7601_LAB&&result.status==ProbeEngine.Status.READ_OK)
+  r.append('\n').append(Mt7601Mcu.inspectBoot((t,q,v,i,d,ms)->c.controlTransfer(t,q,v,i,d,d.length,ms)));
+ return r.toString();
  }finally{try{if(claimed!=null)c.releaseInterface(claimed);}finally{c.close();}}
  }
 }
