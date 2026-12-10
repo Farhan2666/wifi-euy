@@ -42,14 +42,11 @@ struct RxQueue {
  std::mutex mu;std::deque<Frame> frames;std::atomic<unsigned> drops{0};std::atomic<bool> ended{false},fault{false};
 };
 class RxWorker {
- IRadio& r;RxQueue& q;std::thread thread;
+ StationRadio& r;RxQueue& q;std::thread thread;
 public:
- RxWorker(IRadio& radio,RxQueue& queue,const std::array<uint8_t,6>& target,const std::array<uint8_t,6>& own):r(radio),q(queue),thread([&,target,own]{
-  try{r.StartRxLoop([&](const Packet& p){
-    if(p.RxAtrib.crc_err||p.RxAtrib.icv_err||p.RxAtrib.pkt_rpt_type!=RX_PACKET_TYPE::NORMAL_RX)return;
-    size_t n=p.Data.size();if(p.RxAtrib.fcs_present){if(n<4)return;n-=4;}
-    if(n<24||n>2304)return;
-    const uint8_t* f=p.Data.data();
+ RxWorker(StationRadio& radio,RxQueue& queue,const std::array<uint8_t,6>& target,const std::array<uint8_t,6>& own):r(radio),q(queue),thread([&,target,own]{
+  try{r.start_rx([&](const uint8_t* f,size_t n){
+    if(!f||n<24||n>2304)return;
     if(std::memcmp(f+10,target.data(),6)!=0)return;
     if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(n<36)return;}
     else {
@@ -71,7 +68,7 @@ public:
  }){}
  void stop(){
   while(!q.ended.load()){
-   try{r.StopRxLoop();}catch(...){q.fault=true;}
+   try{r.stop_rx();}catch(...){q.fault=true;}
    std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
   if(thread.joinable())thread.join();
@@ -80,22 +77,51 @@ public:
  RxWorker(const RxWorker&)=delete;
 };
 struct Identity {
- IRadio& radio;bool attempted=false;
- bool clear(){if(!attempted)return true;attempted=false;try{return radio.ClearStationIdentity();}catch(...){return false;}}
+ StationRadio& radio;bool attempted=false;
+ bool clear(){if(!attempted)return true;attempted=false;try{return radio.clear();}catch(...){return false;}}
  ~Identity(){clear();}
 };
+/* Existing Devourer Realtek adapter: preserve RX status/FCS filtering,
+ * radiotap rate and station identity behavior at the backend boundary. */
+class RealtekStationRadio final:public StationRadio {
+ IRadio& radio;Frame radiotap;
+public:
+ explicit RealtekStationRadio(IRadio& r):radio(r){}
+ bool station_supported() override{return radio.GetAdapterCaps().station_mode_ok;}
+ void prepare(uint8_t ch) override{
+  radio.InitWrite(SelectedChannel{ch,0,CHANNEL_WIDTH_20});
+  radiotap=devourer::build_stream_radiotap(devourer::parse_tx_mode_str("6M"),false);
+ }
+ bool permanent_mac(std::array<uint8_t,6>& own) override{return radio.GetPermanentMacAddress(own.data());}
+ void start_rx(const Rx& rx) override{
+  radio.StartRxLoop([&](const Packet& p){
+   if(p.RxAtrib.crc_err||p.RxAtrib.icv_err||p.RxAtrib.pkt_rpt_type!=RX_PACKET_TYPE::NORMAL_RX)return;
+   size_t n=p.Data.size();if(p.RxAtrib.fcs_present){if(n<4)return;n-=4;}
+   if(n<24||n>2304)return;
+   rx(p.Data.data(),n);
+  });
+ }
+ void stop_rx() override{radio.StopRxLoop();}
+ bool arm(const std::array<uint8_t,6>& own,const std::array<uint8_t,6>& ap) override{
+  return radio.SetStationIdentity(devourer::MacAddr{own},devourer::MacAddr{ap});
+ }
+ bool clear() override{return radio.ClearStationIdentity();}
+ bool send_mpdu(const Frame& mpdu) override{
+  Frame air=radiotap;air.insert(air.end(),mpdu.begin(),mpdu.end());
+  return radio.send_packet(air.data(),air.size());
+ }
+};
 }
-std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
+std::string join_station(StationRadio& radio,uint8_t channel,const std::string& ssid,
                       const std::array<uint8_t,6>& target,const char* password,TunPort* tun){
- if(channel<1||channel>11||!radio.GetAdapterCaps().station_mode_ok)throw std::runtime_error("Station mode refused");
- radio.InitWrite(SelectedChannel{channel,0,CHANNEL_WIDTH_20});
+ if(channel<1||channel>11||!radio.station_supported())throw std::runtime_error("Station mode refused");
+ radio.prepare(channel);
  std::array<uint8_t,6> own{};
- if(!radio.GetPermanentMacAddress(own.data()))throw std::runtime_error("Adapter MAC unavailable");
+ if(!radio.permanent_mac(own))throw std::runtime_error("Adapter MAC unavailable");
  StationCrypto crypto;StationSm sm;BssTable table;table.set_wanted(ssid);
  if(!sm.configure(crypto,ssid,password,own.data()))throw std::runtime_error("WPA2 configuration refused");
  Secret<32> nonce;random_nonce(nonce);
  Secret<4> txid;random_nonce(txid);net::DhcpLab dhcp(own,net::u32(txid.bytes.data()));ProtectedLab link(crypto,sm,own,target);
- auto rt=devourer::build_stream_radiotap(devourer::parse_tx_mode_str("6M"),false);
  SeqCounter seq;RxQueue queue;
  Identity arm{radio};RxWorker rx(radio,queue,target,own);
  const uint64_t start=boot_ms();auto now=[&](){return static_cast<uint32_t>(std::min<uint64_t>(boot_ms()-start,std::numeric_limits<uint32_t>::max()));};
@@ -104,8 +130,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  std::optional<net::GatewayWatch> gateway_watch;uint32_t vpn_until=0;unsigned consecutive_send_fail=0;bool retryable_loss=false,vpn_opened=false;
  struct CloseTun {TunPort* port;~CloseTun(){if(port)port->close();}} close_tun{tun};
  auto send=[&](const Frame& mpdu){
-  Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
-  if(!radio.send_packet(air.data(),air.size())){++send_fail;return false;}++sent;return true;
+  if(!radio.send_mpdu(mpdu)){++send_fail;return false;}++sent;return true;
  };
  auto drain=[&](){
   Frame mpdu;
@@ -154,8 +179,7 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
     const BssEntry* b=table.find(target.data());
     if(b&&b->info.ssid==ssid&&b->info.channel==channel&&bss_is_wpa2_psk(b->info)){
      arm.attempted=true;
-     devourer::MacAddr sta{own},ap{target};
-     if(!radio.SetStationIdentity(sta,ap)){outcome="Station identity refused";break;}
+     if(!radio.arm(own,target)){outcome="Station identity refused";break;}
      if(!sm.join(*b,nonce.bytes.data(),now())){outcome="Station join refused";break;}
      joined=true;
     }
@@ -224,5 +248,10 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
    "\nIdentity restored: "+(restored?"yes":"NO")+
    "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+" / GTK updates: "+std::to_string(link.group_rekeys)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+(lease_maintenance?"\nDHCP renewals: "+std::to_string(lease_maintenance->renewed)+" / renewal requests: "+std::to_string(lease_maintenance->requests)+" / rebind requests: "+std::to_string(lease_maintenance->rebinding_requests):"")+(gateway_watch?"\nGateway ARP checks: "+std::to_string(gateway_watch->checks)+" / replies: "+std::to_string(gateway_watch->confirmed):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
+}
+std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
+                      const std::array<uint8_t,6>& target,const char* password,TunPort* tun){
+ RealtekStationRadio backend(radio);
+ return join_station(backend,channel,ssid,target,password,tun);
 }
 }
