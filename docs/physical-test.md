@@ -20,3 +20,6 @@ Use your own WPA2-Personal/CCMP AP, 2.4 GHz channel 1–11, with DHCP/DNS. Disab
 | Sustained stability | 30 min under traffic, rekeys, renewal, heat/power, packet loss, throughput | BLOCKED: lab is currently at most 5 min; test both 45 s and 5 min first, with short DHCP lease, AP disconnect, screen off and stop |
 
 Record commit SHA, Android/MIUI, phone model, dongle USB ID, channel, power setup, and exact failure stage. Redact SSID/BSSID, MAC and local IP if sharing publicly; never share password. Verify router traffic and disable other uplinks before any HTTPS success claim. A bound HTTPS response is evidence, not a guarantee of routing for every app. No ordinary socket fallback is present.
+
+## v0.9 scan UI acceptance
+In native build, verify sweep finds an authorized AP on several different channels, displays candidate BSSID/channel, and fills the correct immutable SSID/BSSID. Exercise hidden/unsupported AP, empty scan, scan expiry, detach before selection and detach before submit. Confirm existing single-channel manual test still works. Default diagnostic APK must not expose scan or join controls. No gate marked pass without physical evidence.
