@@ -17,3 +17,6 @@ RF/calibration, descriptors, RX/TX and hardware ACK; Linux mac80211 kernel
 driver cannot just be loaded into an Android app. Devourer MT7610U is a
 different RX-only chipset; MT7612U is different again. Do not buy MT7601
 expecting working WiFi Euy internet.
+
+## MT7601U userspace transport foundation
+Implemented offline firmware structure validation, USB bulk pipe layout inspection (2 IN/6 OUT in descriptor order), and bounded aggregated RX descriptor parsing into existing passive beacon catalog. See mt7601-port.md. Only endpoint inspection is connected to live diagnostics; no firmware loading or bulk RX yet. This is not an operational driver.

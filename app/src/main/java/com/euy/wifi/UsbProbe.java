@@ -2,6 +2,7 @@ package com.euy.wifi;
 import android.hardware.usb.*;
 import com.euy.wifi.core.*;
 import java.util.Locale;
+import java.util.ArrayList;
 final class UsbProbe {
  private UsbProbe(){}
  static String inspect(UsbManager manager,UsbDevice device){
@@ -18,6 +19,16 @@ final class UsbProbe {
  if(candidate==null)return r.append("Tidak ada interface vendor bulk IN/OUT yang cocok.").toString();
  if(!c.claimInterface(candidate,false))return r.append("CLAIM FAILED; tidak memaksa pelepasan driver.").toString();
  claimed=candidate;r.append("Interface berhasil diklaim tanpa force.\n");
+ if(profile==Chipset.Profile.MT7601_LAB){
+  ArrayList<Integer> bulk=new ArrayList<>();
+  for(int j=0;j<candidate.getEndpointCount();j++){
+   UsbEndpoint ep=candidate.getEndpoint(j);
+   if(ep.getType()==UsbConstants.USB_ENDPOINT_XFER_BULK)bulk.add(ep.getAddress());
+  }
+  int[] addresses=new int[bulk.size()];for(int j=0;j<addresses.length;j++)addresses[j]=bulk.get(j);
+  try{r.append("MT7601U transport layout: ").append(Mt7601Wire.pipes(addresses).describe()).append('\n');}
+  catch(IllegalArgumentException e){r.append("MT7601U endpoint layout mismatch: ").append(e.getMessage()).append('\n');}
+ }
  ProbeEngine.Result result=ProbeEngine.probe(profile,(t,q,v,i,d,ms)->c.controlTransfer(t,q,v,i,d,d.length,ms));
  return r.append(result.status).append(": ").append(result.detail).toString();
  }finally{try{if(claimed!=null)c.releaseInterface(claimed);}finally{c.close();}}
