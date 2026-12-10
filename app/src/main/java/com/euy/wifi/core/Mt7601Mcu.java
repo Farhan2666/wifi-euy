@@ -83,6 +83,26 @@ public final class Mt7601Mcu {
    if(failed)throw new IOException("MCU command channel requires fresh preparation");
    if(port.cancelled())throw new IOException("MCU command cancelled");
   }
+  // Queue select has sequence zero and no reply in the pinned driver.
+  synchronized void selectQueue()throws IOException{
+   sendNoReply(1,new byte[]{1,0,0,0,1,0,0,0});
+  }
+  private void sendNoReply(int command,byte[] data)throws IOException{
+   try{
+    ensureActive();byte[] frame=commandPacket(command,0,data);
+    if(port.send(frame,500)!=frame.length)throw new IOException("Short MCU command transfer");
+    ensureActive();
+   }catch(IOException|RuntimeException e){failed=true;throw e;}
+  }
+  // Pinned Linux convention: only final packet requests a response.
+  // The whole batch is serialized; never replay a partial table.
+  synchronized void executeBatch(int command,byte[][] payloads)throws IOException{
+   if((command!=8&&command!=12)||payloads==null||payloads.length<1||payloads.length>64)
+    throw new IllegalArgumentException("Invalid register batch");
+   for(byte[] data:payloads)commandPacket(command,0,data);
+   for(int i=0;i<payloads.length-1;i++)sendNoReply(command,payloads[i]);
+   execute(command,payloads[payloads.length-1]);
+  }
   /** An ACK timeout, explicit error/retry, short send or cancellation aborts.
    * Never resubmit a possibly executed command. A sequence is nonzero even
    * after wrap; the caller must verify physical response ordering on hardware.

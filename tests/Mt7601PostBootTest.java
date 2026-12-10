@@ -1,0 +1,93 @@
+import com.euy.wifi.core.*;
+import java.util.*;
+import java.io.IOException;
+public final class Mt7601PostBootTest {
+ static int n;
+ static void check(boolean b,String name){if(!b)throw new AssertionError(name);n++;System.out.println("PASS "+name);}
+ static long u32(byte[] b,int o){return (b[o]&255L)|((b[o+1]&255L)<<8)|((b[o+2]&255L)<<16)|((b[o+3]&255L)<<24);}
+ static void le(byte[] b,int o,long v){for(int i=0;i<4;i++)b[o+i]=(byte)(v>>>(8*i));}
+ static final class Fake implements Mt7601PostBoot.Port {
+  final Map<Integer,Long> regs=new HashMap<>(),mem=new HashMap<>();
+  final List<Integer> bbpAddresses=new ArrayList<>(),bbpValues=new ArrayList<>(),cmdSeq=new ArrayList<>();
+  final List<Integer> commands=new ArrayList<>();
+  int controls,writes,sent,received,seq,arms;
+  boolean cancel,noBbp,shortCommand,missingAck,wrongIdentity,active,failArm;
+  Fake(){regs.put(0,0x76010001L);regs.put(0x1000,0x76010500L);regs.put(0x730,1L);regs.put(0x80,3L);regs.put(0x20,0xc00000L);regs.put(0x1114,0x1f0000L);}
+  long get(int r){return regs.getOrDefault(r,0L);}
+  public int control(int t,int q,int v,int i,byte[] b,int ms){
+   controls++;
+   if(ms!=300)throw new AssertionError("timeout");
+   if(t==0xc0&&q==7&&v==0&&b.length==4){le(b,0,wrongIdentity&&i==0?0x76100001L:active&&i==0x1004?4:get(i));return 4;}
+   if(t==0x40&&q==2&&b.length==0){
+    writes++;int base=i&~3,shift=(i&2)*8;
+    long val=(get(base)&~(65535L<<shift))|((long)v<<shift);
+    regs.put(base,val);
+    if((i&2)!=0&&base==0x101c&&(val&0x20000)!=0)regs.put(base,noBbp?0L:0x12L);
+    if(base==0x1004&&(val&12)!=0)throw new AssertionError("RF MAC enable");
+    return 0;
+   }
+   throw new AssertionError("unexpected control");
+  }
+  public int bulkCommandOut(byte[] b,int ms){throw new AssertionError("unexpected firmware transfer");}
+  public void pause(int ms){}
+  public boolean cancelled(){return cancel;}
+  public void armResponses()throws IOException{if(failArm)throw new IOException("arm failed");if(sent!=1||commands.get(0)!=1)throw new AssertionError("queue order");arms++;}
+  public int send(byte[] b,int ms){
+   if(ms!=500)throw new AssertionError("send timeout");
+   long h=u32(b,0);int len=(int)(h&65535),cmd=(int)((h>>>20)&127);
+   seq=(int)((h>>>16)&15);sent++;commands.add(cmd);cmdSeq.add(seq);
+   if(b.length!=len+8||len>192||u32(b,b.length-4)!=0)throw new AssertionError("MCU framing");
+   if(shortCommand)return b.length-1;
+   if(cmd==1){if(seq!=0||u32(b,4)!=1||u32(b,8)!=1||arms!=0)throw new AssertionError("Q_SELECT");}
+   else if(arms!=1)throw new AssertionError("not armed");
+   else if(cmd==12){
+    for(int i=4;i<4+len;i+=8){
+     int a=(int)u32(b,i);long v=u32(b,i+4);
+     mem.put(a,v);
+     if(a>=0x40000000&&a<=0x400000ff){bbpAddresses.add(a-0x40000000);bbpValues.add((int)v);}
+     else if(a>=0x410000&&a<=0x41ffff)regs.put(a-0x410000,v);
+     else throw new AssertionError("bad register");
+    }
+   }else if(cmd==8){
+    int addr=(int)u32(b,4);for(int i=8;i<4+len;i+=4)mem.put(addr+i-8,u32(b,i));
+   }else throw new AssertionError("unexpected MCU command");
+   return b.length;
+  }
+  public byte[] receive(int ms){
+   if(ms!=300||seq==0||arms!=1)throw new AssertionError("unexpected ACK");
+   received++;if(missingAck)return null;
+   byte[] b=new byte[4];le(b,0,0x40000000L|((long)seq<<16));return b;
+  }
+ }
+ static Mt7601PostBoot.Result run(Fake f,int packet)throws IOException{return Mt7601PostBoot.initialize(f,0x76010001L,0x76010500L,packet);}
+ interface Io{void call()throws IOException;}
+ static void fail(Io fn,Mt7601PostBoot.Stage s,boolean changed,String label)throws Exception{
+  try{fn.call();throw new AssertionError(label);}catch(Mt7601PostBoot.Failure e){check(e.stage==s&&e.deviceMayHaveChanged==changed,label);}
+ }
+ public static void main(String[] args)throws Exception{
+  Fake f=new Fake();Mt7601PostBoot.Result x=run(f,512);
+  check(x.macPairs==44&&x.bbpPairs==166&&x.bbpVersion==0x12,"pinned MAC/BBP tables and version");
+  check(f.commands.get(0)==1&&f.cmdSeq.get(0)==0&&f.arms==1,"unacknowledged Q_SELECT before arm");
+  check(f.received==7,"one final ACK per MAC, BBP and WCID table");
+  check(f.cmdSeq.stream().filter(i->i==0).count()>1,"nonfinal chunks have sequence zero");
+  check(f.bbpAddresses.size()==x.bbpPairs,"all ordered BBP writes emitted");
+  int k=f.bbpAddresses.indexOf(142);
+  check(k>=0&&f.bbpAddresses.subList(k,k+4).equals(Arrays.asList(142,143,142,143))&&f.bbpValues.subList(k,k+4).equals(Arrays.asList(4,0x37,3,0x99)),"indexed BBP duplicates preserve order");
+  check(f.mem.get(0x411004)==0L&&f.get(0x1004)==0,"MAC remains disabled");
+  check(f.get(0x238)==0xe01c80,"high speed RX aggregation configuration");
+  check(f.get(0x41c)==0x18100800L&&f.get(0x428)==0x78706860L,"beacon offset table");
+  check((f.get(0x1114)&0x1f0000)==0,"beacon transmission disabled");
+  check(f.mem.get(0x411800)==0xffffffffL&&f.mem.get(0x411804)==0x00ffffffL&&f.mem.get(0x411bfc)==0x00ffffffL,"WCID address initialization");
+  check(f.mem.get(0x41b000)==0L&&f.mem.get(0x41b00c)==0L&&f.mem.get(0x41a800)==1L&&f.mem.get(0x41abfc)==1L,"key modes and WCID attribute initialization");
+  Fake slow=new Fake();run(slow,64);check(slow.get(0x238)==0xc01c80,"full speed no aggregation");
+  Fake bad=new Fake();bad.wrongIdentity=true;fail(()->run(bad,512),Mt7601PostBoot.Stage.IDENTITY,false,"wrong ASIC");check(bad.writes==0&&bad.sent==0,"wrong ASIC no output");
+  Fake active=new Fake();active.active=true;fail(()->run(active,512),Mt7601PostBoot.Stage.IDENTITY,false,"active MAC refused");
+  Fake invalid=new Fake();fail(()->run(invalid,1024),Mt7601PostBoot.Stage.IDENTITY,false,"unknown speed refused");check(invalid.controls==0,"bad speed no I/O");
+  Fake shortCmd=new Fake();shortCmd.shortCommand=true;fail(()->run(shortCmd,512),Mt7601PostBoot.Stage.COMMAND_QUEUE,true,"partial queue command");check(shortCmd.sent==1&&shortCmd.arms==0,"no arm after failed command");
+  Fake arm=new Fake();arm.failArm=true;fail(()->run(arm,512),Mt7601PostBoot.Stage.COMMAND_QUEUE,true,"response arm failure");
+  Fake timeout=new Fake();timeout.missingAck=true;fail(()->run(timeout,512),Mt7601PostBoot.Stage.MAC,true,"MAC batch missing ACK");check(timeout.received==5&&timeout.bbpAddresses.isEmpty(),"no BBP setup after failed MAC table");
+  Fake bbp=new Fake();bbp.noBbp=true;fail(()->run(bbp,512),Mt7601PostBoot.Stage.BBP,true,"invalid BBP revision");check(bbp.bbpAddresses.isEmpty(),"no blind BBP writes");
+  Fake stop=new Fake();stop.cancel=true;fail(()->run(stop,512),Mt7601PostBoot.Stage.IDENTITY,false,"cancelled");check(stop.controls==0,"cancel no transfers");
+  System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
+ }
+}

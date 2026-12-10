@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package com.euy.wifi.core;
+
+import java.io.IOException;
+
+/**
+ * Synthetic post-firmware MAC/BBP initialization stage.
+ * Table data from Linux v6.12 mt7601u/initvals.h; numeric addresses from regs.h.
+ * (c) Copyright 2002-2010, Ralink Technology, Inc.
+ * Copyright (C) 2015 Jakub Kicinski <kubakici@wp.pl>
+ * Sequence reference: init.c, phy.c, mcu.c, mcu.h.
+ * No live USB implementation, no RF calibration, no MAC TX/RX start.
+ */
+public final class Mt7601PostBoot {
+ private static final int WLAN_BASE=0x00410000,BBP_BASE=0x40000000;
+ private static final int MAC_CTRL=0x1004,MAC_STATUS=0x1200,USB_DMA=0x238,BBP_CSR=0x101c;
+ private static final int[] BBP_COMMON_VALS={
+  0x41,0x2c,
+  0x42,0x38,
+  0x44,0xb,
+  0x45,0x12,
+  0x46,0xa,
+  0x49,0x10,
+  0x51,0x37,
+  0x52,0x62,
+  0x53,0x6a,
+  0x54,0x99,
+  0x56,0x0,
+  0x5b,0x4,
+  0x5c,0x0,
+  0x67,0x0,
+  0x69,0x5,
+  0x6a,0x35,
+ };
+ private static final int[] BBP_CHIP_VALS={
+  0x1,0x4,
+  0x4,0x40,
+  0x14,0x6,
+  0x1f,0x8,
+  0xb2,0xff,
+  0x42,0x14,
+  0x44,0x8b,
+  0x45,0x12,
+  0x46,0x9,
+  0x49,0x11,
+  0x4b,0x60,
+  0x4c,0x44,
+  0x54,0x9a,
+  0x56,0x38,
+  0x5b,0x7,
+  0x5c,0x2,
+  0x63,0x50,
+  0x65,0x0,
+  0x67,0xc0,
+  0x68,0x92,
+  0x69,0x3c,
+  0x6a,0x3,
+  0x80,0x12,
+  0x8e,0x4,
+  0x8f,0x37,
+  0x8e,0x3,
+  0x8f,0x99,
+  0xa0,0xeb,
+  0xa1,0xc4,
+  0xa2,0x77,
+  0xa3,0xf9,
+  0xa4,0x88,
+  0xa5,0x80,
+  0xa6,0xff,
+  0xa7,0xe4,
+  0xc3,0x0,
+  0xc4,0x0,
+  0xc3,0x1,
+  0xc4,0x4,
+  0xc3,0x2,
+  0xc4,0x20,
+  0xc3,0x3,
+  0xc4,0xa,
+  0xc3,0x6,
+  0xc4,0x16,
+  0xc3,0x7,
+  0xc4,0x5,
+  0xc3,0x8,
+  0xc4,0x37,
+  0xc3,0xa,
+  0xc4,0x15,
+  0xc3,0xb,
+  0xc4,0x17,
+  0xc3,0xc,
+  0xc4,0x6,
+  0xc3,0xd,
+  0xc4,0x9,
+  0xc3,0xe,
+  0xc4,0x5,
+  0xc3,0xf,
+  0xc4,0x9,
+  0xc3,0x10,
+  0xc4,0x20,
+  0xc3,0x20,
+  0xc4,0x17,
+  0xc3,0x21,
+  0xc4,0x6,
+  0xc3,0x22,
+  0xc4,0x9,
+  0xc3,0x23,
+  0xc4,0x17,
+  0xc3,0x24,
+  0xc4,0x6,
+  0xc3,0x25,
+  0xc4,0x9,
+  0xc3,0x26,
+  0xc4,0x17,
+  0xc3,0x27,
+  0xc4,0x6,
+  0xc3,0x28,
+  0xc4,0x9,
+  0xc3,0x29,
+  0xc4,0x5,
+  0xc3,0x2a,
+  0xc4,0x9,
+  0xc3,0x80,
+  0xc4,0x8b,
+  0xc3,0x81,
+  0xc4,0x12,
+  0xc3,0x82,
+  0xc4,0x9,
+  0xc3,0x83,
+  0xc4,0x17,
+  0xc3,0x84,
+  0xc4,0x11,
+  0xc3,0x85,
+  0xc4,0x0,
+  0xc3,0x86,
+  0xc4,0x0,
+  0xc3,0x87,
+  0xc4,0x18,
+  0xc3,0x88,
+  0xc4,0x60,
+  0xc3,0x89,
+  0xc4,0x44,
+  0xc3,0x8a,
+  0xc4,0x8b,
+  0xc3,0x8b,
+  0xc4,0x8b,
+  0xc3,0x8c,
+  0xc4,0x8b,
+  0xc3,0x8d,
+  0xc4,0x8b,
+  0xc3,0x8e,
+  0xc4,0x9,
+  0xc3,0x8f,
+  0xc4,0x9,
+  0xc3,0x90,
+  0xc4,0x9,
+  0xc3,0x91,
+  0xc4,0x9,
+  0xc3,0x92,
+  0xc4,0x11,
+  0xc3,0x93,
+  0xc4,0x11,
+  0xc3,0x94,
+  0xc4,0x11,
+  0xc3,0x95,
+  0xc4,0x11,
+  0x2f,0x80,
+  0x3c,0x80,
+  0x96,0xd2,
+  0x97,0x32,
+  0x98,0x23,
+  0x99,0x41,
+  0x9a,0x0,
+  0x9b,0x4f,
+  0xfd,0x7e,
+  0xc3,0x30,
+  0xc4,0x32,
+  0xc3,0x31,
+  0xc4,0x23,
+  0xc3,0x32,
+  0xc4,0x45,
+  0xc3,0x35,
+  0xc4,0x4a,
+  0xc3,0x36,
+  0xc4,0x5a,
+  0xc3,0x37,
+  0xc4,0x5a,
+ };
+ private static final int[] MAC_COMMON_VALS={
+  0x1408,0x13f,
+  0x140c,0x8003,
+  0x1004,0x0,
+  0x1400,0x17f97,
+  0x1104,0x209,
+  0x1330,0x0,
+  0x1334,0x80606,
+  0x1350,0x1020,
+  0x1348,0xa2090,
+  0x1018,0x3fff,
+  0x408,0x1fbf1f1f,
+  0x40c,0x9f,
+  0x134c,0x47d01f0f,
+  0x1404,0x13,
+  0x1364,0x5740003,
+  0x1368,0x5740003,
+  0x1370,0x3f44084,
+  0x1374,0x1744004,
+  0x1378,0x3f44084,
+  0x136c,0x1744004,
+  0x1340,0x583f,
+  0x1344,0x1092b20,
+  0x1380,0x2400ca,
+  0x1608,0x2,
+  0x1100,0x33a41010,
+  0x1204,0x0,
+  0x150c,0x1,
+ };
+ private static final int[] MAC_CHIP_VALS={
+  0x250,0x6050,
+  0x41c,0x18100800,
+  0x420,0x38302820,
+  0x400,0x80c00,
+  0x404,0x7f723c1f,
+  0x800,0x1,
+  0xa38,0x0,
+  0x13a0,0x3b0005,
+  0x13a8,0x6900,
+  0x13c0,0x400,
+  0x13c8,0x60006,
+  0x1330,0x402,
+  0x1334,0x0,
+  0x1338,0x0,
+  0x260,0x0,
+  0x808,0x30f,
+  0x804,0x256f0f,
+ };
+ private Mt7601PostBoot(){}
+ public interface Port extends Mt7601Mcu.PreparedPort,Mt7601Mcu.CommandPort {
+  /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
+  void armResponses()throws IOException;
+ }
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY}
+ public static final class Failure extends IOException {
+  public final Stage stage;public final boolean deviceMayHaveChanged;
+  Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
+ }
+ public static final class Result {
+  public final int macPairs,bbpPairs,bbpVersion;
+  Result(int m,int b,int v){macPairs=m;bbpPairs=b;bbpVersion=v;}
+ }
+ private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
+ // Keep duplicate register writes and indexed BBP ordering intact.
+ static byte[][] randomBatches(int base,int[] pairs){
+  if(pairs.length==0||(pairs.length&1)!=0||pairs.length>2048)throw new IllegalArgumentException("Register pairs");
+  int n=pairs.length/2;byte[][] out=new byte[(n+23)/24][];
+  for(int i=0;i<out.length;i++){
+   int count=Math.min(24,n-24*i);byte[] b=new byte[count*8];
+   for(int j=0;j<count;j++){int k=(i*24+j)*2;put(b,j*8,base+pairs[k]);put(b,j*8+4,pairs[k+1]);}
+   out[i]=b;
+  }
+  return out;
+ }
+ static byte[][] burstBatches(int offset,int[] words){
+  if(words.length==0||words.length>1024||offset<0||(offset&3)!=0||(long)offset+4L*words.length>65536)
+   throw new IllegalArgumentException("Register burst");
+  byte[][] out=new byte[(words.length+46)/47][];
+  for(int i=0;i<out.length;i++){
+   int start=i*47,count=Math.min(47,words.length-start);byte[] b=new byte[4+count*4];
+   put(b,0,WLAN_BASE+offset+4*start);
+   for(int j=0;j<count;j++)put(b,4+4*j,words[start+j]);
+   out[i]=b;
+  }
+  return out;
+ }
+ private static final class Session {
+  final Port p;Stage stage=Stage.IDENTITY;boolean changed;
+  Session(Port p){this.p=p;}
+  void check()throws IOException{if(p.cancelled())throw new IOException("Cancelled or deadline exceeded");}
+  void transfer(int type,int req,int value,int idx,byte[] b)throws IOException{
+   check();if(type==0x40)changed=true;
+   int n=p.control(type,req,value,idx,b,300);check();
+   if(n!=b.length)throw new IOException("Short transfer at register 0x"+Integer.toHexString(idx));
+  }
+  long read(int reg)throws IOException{
+   byte[] b=new byte[4];transfer(0xc0,7,0,reg,b);
+   long v=ProbeEngine.littleEndian32(b);
+   if(v==0xffffffffL)throw new IOException("Unavailable register 0x"+Integer.toHexString(reg));
+   return v;
+  }
+  void write(int reg,long value)throws IOException{
+   transfer(0x40,2,(int)(value&65535),reg,new byte[0]);
+   transfer(0x40,2,(int)((value>>>16)&65535),reg+2,new byte[0]);
+  }
+  void pause(int ms)throws IOException{check();p.pause(ms);check();}
+  void waitBits(int reg,long mask,long expected,int count)throws IOException{
+   for(int i=0;i<count;i++){if((read(reg)&mask)==expected)return;if(i+1<count)pause(1);}
+   throw new IOException("Register timeout at 0x"+Integer.toHexString(reg));
+  }
+  void identity(long asic,long mac)throws IOException{
+   if((asic>>>16)!=0x7601||mac==0||mac==0xffffffffL||read(0)!=asic||read(0x1000)!=mac||read(0x730)!=1)
+    throw new IOException("Expected booted MT7601U identity unavailable");
+   if((read(0x80)&3)!=3||(read(0x20)&0xc00000L)!=0xc00000L)
+    throw new IOException("WLAN clock/PLL not ready");
+   idle();
+  }
+  void idle()throws IOException{
+   if((read(MAC_CTRL)&15)!=0||(read(MAC_STATUS)&3)!=0||(read(0x208)&10)!=0)
+    throw new IOException("MAC/PDMA is not idle");
+  }
+  int bbpVersion()throws IOException{
+   for(int i=0;i<20;i++){
+    waitBits(BBP_CSR,1L<<17,0,20);
+    // BBP register zero, READ + BUSY + RW_MODE, no write to BBP itself.
+    write(BBP_CSR,(1L<<16)|(1L<<17)|(1L<<19));
+    waitBits(BBP_CSR,1L<<17,0,20);
+    long v=read(BBP_CSR);
+    if(((v>>>8)&255)==0&&(v&255)!=0&&(v&255)!=255)return (int)(v&255);
+    if(i<19)pause(1);
+   }
+   throw new IOException("BBP version not ready");
+  }
+ }
+ /**
+  * Requires an exclusive previously booted device and known bulk IN size.
+  * A successful return only means that initialization commands were accepted
+  * by the abstract port. RF, EEPROM calibration, station MAC/BSSID/WCID and
+  * RX/TX configuration are separate mandatory stages before live internet.
+  */
+ public static Result initialize(Port port,long asic,long macRevision,int inPacketSize)throws Failure{
+  Session s=new Session(port);
+  try{
+   if(port==null||(inPacketSize!=64&&inPacketSize!=512))throw new IllegalArgumentException("Unsupported USB packet size");
+   s.identity(asic,macRevision);
+   s.stage=Stage.RESET;
+   s.write(MAC_CTRL,3);s.write(USB_DMA,0);s.pause(1);s.write(MAC_CTRL,0);
+   s.stage=Stage.DMA;
+   long dma=0xc01c80L|(inPacketSize==512?1L<<21:0);
+   s.write(USB_DMA,dma);s.write(USB_DMA,dma|(1L<<25));s.write(USB_DMA,dma);
+   s.stage=Stage.COMMAND_QUEUE;
+   Mt7601Mcu.CommandSession commands=new Mt7601Mcu.CommandSession(port);
+   commands.selectQueue();s.check();port.armResponses();s.check();
+   s.stage=Stage.MAC;
+   commands.executeBatch(12,randomBatches(WLAN_BASE,MAC_COMMON_VALS));
+   commands.executeBatch(12,randomBatches(WLAN_BASE,MAC_CHIP_VALS));
+   for(int i=0;i<4;i++)s.write(0x41c+4*i,0x18100800L+0x20202020L*i);
+   s.write(0x120c,0);
+   s.waitBits(MAC_STATUS,3,0,20);
+   s.stage=Stage.BBP;
+   int version=s.bbpVersion();
+   commands.executeBatch(12,randomBatches(BBP_BASE,BBP_COMMON_VALS));
+   commands.executeBatch(12,randomBatches(BBP_BASE,BBP_CHIP_VALS));
+   s.stage=Stage.WCID;
+   int[] address=new int[256],attributes=new int[256];
+   for(int i=0;i<128;i++){address[2*i]=0xffffffff;address[2*i+1]=0x00ffffff;}
+   java.util.Arrays.fill(attributes,1);
+   commands.executeBatch(8,burstBatches(0x1800,address));
+   commands.executeBatch(8,burstBatches(0xb000,new int[4]));
+   commands.executeBatch(8,burstBatches(0xa800,attributes));
+   // No autonomous beacon transmission during lab setup.
+   s.write(0x1114,s.read(0x1114)&~0x1f0000L);
+   s.stage=Stage.VERIFY;s.identity(asic,macRevision);
+   return new Result((MAC_COMMON_VALS.length+MAC_CHIP_VALS.length)/2,(BBP_COMMON_VALS.length+BBP_CHIP_VALS.length)/2,version);
+  }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+ }
+}
