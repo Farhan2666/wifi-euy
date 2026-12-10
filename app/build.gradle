@@ -1,0 +1,7 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'com.euy.wifi'
+ compileSdk 35
+ defaultConfig { applicationId 'com.euy.wifi'; minSdk 23; targetSdk 34; versionCode 1; versionName '0.1.0-alpha' }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_11; targetCompatibility JavaVersion.VERSION_11 }
+}

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac --release 11 -encoding UTF-8 -d "$work" app/src/main/java/com/euy/wifi/core/*.java tests/CoreTest.java
+java -cp "$work" CoreTest

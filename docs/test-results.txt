@@ -1,0 +1,1 @@
+Original local source archive: 20 Java core checks passed. Repository variant awaits CI verification. No Android hardware tests or APK build verified yet.

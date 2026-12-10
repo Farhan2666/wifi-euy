@@ -1,0 +1,25 @@
+package com.euy.wifi;
+import android.hardware.usb.*;
+import com.euy.wifi.core.*;
+import java.util.Locale;
+final class UsbProbe {
+ private UsbProbe(){}
+ static String inspect(UsbManager manager,UsbDevice device){
+ StringBuilder r=new StringBuilder();Chipset.Profile profile=Chipset.identify(device.getVendorId(),device.getProductId());
+ r.append("USB ID: ").append(Chipset.id(device.getVendorId(),device.getProductId())).append('\n').append("Kandidat: ").append(profile.label).append('\n');
+ if(!manager.hasPermission(device))return r.append("Izin USB belum diberikan.").toString();
+ UsbDeviceConnection c=manager.openDevice(device);if(c==null)return r.append("OPEN FAILED").toString();UsbInterface claimed=null;
+ try{
+ byte[] raw=c.getRawDescriptors();r.append("USB terbuka; descriptor: ").append(raw==null?0:raw.length).append(" byte\n");UsbInterface candidate=null;
+ for(int i=0;i<device.getInterfaceCount();i++){UsbInterface it=device.getInterface(i);boolean in=false,out=false;r.append("Interface ").append(it.getId()).append(" class=").append(it.getInterfaceClass()).append('\n');
+ for(int j=0;j<it.getEndpointCount();j++){UsbEndpoint ep=it.getEndpoint(j);boolean bulk=ep.getType()==UsbConstants.USB_ENDPOINT_XFER_BULK, incoming=ep.getDirection()==UsbConstants.USB_DIR_IN;if(bulk){if(incoming)in=true;else out=true;}r.append(String.format(Locale.ROOT,"  EP %02x %s type=%d max=%d\n",ep.getAddress(),incoming?"IN":"OUT",ep.getType(),ep.getMaxPacketSize()));}
+ if(candidate==null&&in&&out&&it.getInterfaceClass()==UsbConstants.USB_CLASS_VENDOR_SPEC&&it.getAlternateSetting()==0)candidate=it;}
+ if(!profile.registerProbe)return r.append("Descriptor saja; tidak menjalankan perintah vendor.").toString();
+ if(candidate==null)return r.append("Tidak ada interface vendor bulk IN/OUT yang cocok.").toString();
+ if(!c.claimInterface(candidate,false))return r.append("CLAIM FAILED; tidak memaksa pelepasan driver.").toString();
+ claimed=candidate;r.append("Interface berhasil diklaim tanpa force.\n");
+ ProbeEngine.Result result=ProbeEngine.probe(profile,(t,q,v,i,d,ms)->c.controlTransfer(t,q,v,i,d,d.length,ms));
+ return r.append(result.status).append(": ").append(result.detail).toString();
+ }finally{try{if(claimed!=null)c.releaseInterface(claimed);}finally{c.close();}}
+ }
+}

@@ -1,0 +1,11 @@
+# Architecture and acceptance gates
+Target: stock Redmi Note 8 (ginkgo), no root, ordinary USB Wi-Fi adapter. Exact MIUI and power budget unknown. First candidate Archer T2U Plus 2357:0120, verify revision.
+
+1. USB control-plane: enumerate, request permission, open, claim without force, repeated read-only register access. Physical test pending.
+2. Radio: review Devourer licensing and pin commit; build Android NDK backend, wrap duplicated Android USB descriptor using libusb, validate ownership and cleanup. Confirm chipset and receive live beacons on authorized test AP.
+3. Station: implement infrastructure association and WPA2-Personal with audited crypto/supplicant path, replay/rekey handling, link recovery. AP-mode code is not station mode.
+4. IP: DHCP, ARP, DNS, HTTPS over USB with cellular/internal Wi-Fi disabled; no false fallback.
+5. VPN: connect TUN to working USB IP path, route only after link ready, avoid loops, handle IPv6 explicitly, foreground service, detach/revocation teardown.
+6. Release: test speed, latency, temperature, power, reconnect and 30-minute stability. Review licensing before distribution.
+
+None of the radio, station, IP or VPN milestones is implemented yet.
