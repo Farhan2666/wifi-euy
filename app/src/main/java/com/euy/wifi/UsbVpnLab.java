@@ -30,13 +30,14 @@ public final class UsbVpnLab extends VpnService {
  private UsbManager manager;
  private Request request;
  private long nextCheck;
+ private long tunDeadline;
  private final AtomicLong tunTx=new AtomicLong(),tunRx=new AtomicLong();
  private HttpsLab https;
  private volatile String httpsResult="HTTPS: tidak diminta.";
  private static volatile String liveEvidence="";
  static final class Request {
-  final String device;final int vid,pid,channel;final boolean checkHttps;final byte[] ssid,bssid,password;
-  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check){checkHttps=check;device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
+  final String device;final int vid,pid,channel;final boolean checkHttps,extended;final byte[] ssid,bssid,password;
+  Request(UsbDevice d,int c,byte[] s,byte[] b,byte[] p,boolean check,boolean longer){checkHttps=check;extended=longer;device=d.getDeviceName();vid=d.getVendorId();pid=d.getProductId();channel=c;ssid=s;bssid=b;password=p;}
   void wipe(){Arrays.fill(password,(byte)0);}
  }
  static boolean active(){return RUNNING.get()||PENDING.get()!=null;}
@@ -65,9 +66,11 @@ public final class UsbVpnLab extends VpnService {
   if(!RUNNING.compareAndSet(false,true)){p.wipe();return START_NOT_STICKY;}
   request=p;manager=(UsbManager)getSystemService(USB_SERVICE);
   try{
+   UsbDevice device=manager.getDeviceList().get(p.device);
+   if(device==null||device.getVendorId()!=p.vid||device.getProductId()!=p.pid||!manager.hasPermission(device))throw new SecurityException("USB permission required");
    startForeground(ID,notification());
   }catch(RuntimeException e){p.wipe();RUNNING.set(false);message="Foreground service ditolak.";stopSelf();return START_NOT_STICKY;}
-  main.postDelayed(this::stopLab,90000);
+  main.postDelayed(this::stopLab,p.extended?360000:90000);
   new Thread(()->{
    String report;
    try{
@@ -103,6 +106,7 @@ public final class UsbVpnLab extends VpnService {
  @Override public void onDestroy(){cancelled=true;closeTun();main.removeCallbacksAndMessages(null);super.onDestroy();}
  @Override public void onTimeout(int startId){stopLab();}
  // JNI callback methods; all descriptor access and close share one lock.
+ public int durationMs(){return request!=null&&request.extended?300000:45000;}
  public synchronized boolean openTun(String ip,int prefix,String dns){
   if(cancelled||tun!=null||VpnService.prepare(this)!=null)return false;
   try{
@@ -111,7 +115,8 @@ public final class UsbVpnLab extends VpnService {
       // do not advertise an empty underlying list (documented as no traffic).
       .addAddress(ip,prefix).addRoute("0.0.0.0",0).addDnsServer(dns).setBlocking(false).establish();
    if(tun==null)return false;
-   message="VPN IPv4 aktif (uji maks. 45 detik). Internet belum terverifikasi.";
+   tunDeadline=SystemClock.elapsedRealtime()+durationMs();
+   message="VPN IPv4 aktif (uji maks. "+(request.extended?"5 menit":"45 detik")+"). Internet belum terverifikasi.";
    if(request.checkHttps){
     https=new HttpsLab(this,ip,tunTx::get,tunRx::get);httpsResult="HTTPS: menunggu VPN.";https.start();
    }
@@ -133,6 +138,7 @@ public final class UsbVpnLab extends VpnService {
  public boolean stopped(){
   if(cancelled)return true;
   long now=SystemClock.elapsedRealtime();
+  if(tunDeadline>0&&now>=tunDeadline){cancelled=true;closeTun();return true;}
   if(now>=nextCheck){
    nextCheck=now+500;
    updateEvidence();
@@ -143,7 +149,7 @@ public final class UsbVpnLab extends VpnService {
  }
  private synchronized void updateEvidence(){
   if(https!=null)httpsResult=https.result();
-  liveEvidence="TUN TX: "+tunTx.get()+" / RX: "+tunRx.get()+" paket\n"+httpsResult;
+  liveEvidence="TUN TX: "+tunTx.get()+" / RX: "+tunRx.get()+" paket"+(tun!=null?" · sisa uji "+Math.max(0,(tunDeadline-SystemClock.elapsedRealtime())/1000)+" dtk":"")+"\n"+httpsResult;
  }
  public synchronized void closeTun(){
   if(https!=null){https.cancel();httpsResult=https.result();https=null;}

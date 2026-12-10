@@ -23,3 +23,6 @@ References:
 https://developer.android.com/reference/android/net/VpnService#setUnderlyingNetworks(android.net.Network[])
 https://developer.android.com/reference/android/net/Network#openConnection(java.net.URL,%20java.net.Proxy)
 https://developer.android.com/reference/android/net/ConnectivityManager#getActiveNetwork()
+
+## v0.8
+See session-maintenance.md: user-selected 45-second or 5-minute bounded test, connectedDevice foreground type, DHCP renewal/rebind and periodic gateway ARP checks. Pairwise rekey still stops, no automatic reconnect or verified actual internet. Earlier v0.5/0.7 limits and no-renewal descriptions are superseded for v0.8.

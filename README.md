@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.7.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
+**v0.8.0-alpha | USB diagnostics + opt-in radio/station lab, not an internet connection app.**
 
 Goal: use an ordinary PC USB Wi-Fi adapter on a Redmi Note 8 via USB-C OTG, on stock Android without root. No ESP32, firmware modification, server, or subscription.
 
@@ -51,3 +51,6 @@ GTK group rekey in the bounded VPN lab, encrypted-reply host fixture, safer VPN 
 
 ## v0.7
 Opt-in HTTPS probe explicitly bound to the VPN network and USB IP, with live TUN counters, isolation checks, no fallback and no cleartext traffic. See [physical acceptance checklist](docs/physical-test.md). v0.6 Android and host CI passed; v0.7 CI pending. No actual USB radio/Internet verification yet.
+
+## v0.8
+Optional 5-minute USB VPN lab, DHCP renewal/rebinding, gateway heartbeat, fail-closed link and lease watchdogs. See [session maintenance](docs/session-maintenance.md). All v0.7 CI passed, v0.8 not yet verified. Actual phone/adapter and internet acceptance remain pending.

@@ -26,3 +26,7 @@ add_executable(rekey_vectors rekey_vectors.cpp)
 target_include_directories(rekey_vectors PRIVATE "${DEPS}/devourer/src" "${DEPS}/devourer/tests" "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
 target_link_libraries(rekey_vectors PRIVATE mbedcrypto OpenSSL::Crypto)
 add_test(NAME protected_group_rekey_vectors COMMAND rekey_vectors)
+
+add_executable(lease_vectors lease_vectors.cpp)
+target_include_directories(lease_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
+add_test(NAME lease_and_gateway_vectors COMMAND lease_vectors)

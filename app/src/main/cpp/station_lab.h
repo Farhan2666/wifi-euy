@@ -8,6 +8,7 @@ namespace wifi_euy {
 // Methods are invoked by the station's single owner, not the radio RX callback.
 struct TunPort {
  virtual ~TunPort()=default;
+ virtual uint32_t duration_ms()=0;
  virtual bool open(const net::Offer& lease)=0;
  virtual net::Bytes read()=0;
  virtual bool write(const net::Bytes& packet)=0;

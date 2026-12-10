@@ -44,7 +44,7 @@ inline Bytes bootp(const Mac& own,uint32_t xid,uint8_t type,uint32_t address=0,u
 inline Bytes request(const Mac& own,uint32_t xid,uint8_t type,uint32_t address=0,uint32_t server=0){
  return udp_frame(broadcast,own,0,0xffffffff,68,67,bootp(own,xid,type,address,server));
 }
-struct Offer {uint8_t type=0;uint32_t address=0,server=0,mask=0,router=0,dns=0,lease=0;};
+struct Offer {uint8_t type=0;uint32_t address=0,server=0,mask=0,router=0,dns=0,lease=0,t1=0,t2=0;};
 inline std::optional<Offer> reply(const Bytes& f,const Mac& own,uint32_t xid,uint32_t offered=0){
  if(f.size()<14+20+8+240||(!eq(f.data(),own)&&!eq(f.data(),broadcast))||u16(f.data()+12)!=0x0800)return {};
  const auto* i=f.data()+14;if((i[0]>>4)!=4||i[9]!=17)return {};
@@ -57,12 +57,12 @@ inline std::optional<Offer> reply(const Bytes& f,const Mac& own,uint32_t xid,uin
  for(size_t k=240;k<n;){
   uint8_t t=b[k++];if(t==0)continue;if(t==255){ended=true;break;}if(k>=n)return {};size_t l=b[k++];if(l>n-k)return {};
   if(t==52)return {}; // Option overload deliberately unsupported.
-  if(t==53||t==54||t==1||t==3||t==6||t==51){
+  if(t==53||t==54||t==1||t==3||t==6||t==51||t==58||t==59){
    if(seen[t])return {};seen[t]=true;
    if(t==53){if(l!=1)return {};o.type=b[k];}
    else {
     if((t==3||t==6)?(l<4||l%4!=0):(l!=4))return {};
-    uint32_t v=u32(b+k);if(t==54)o.server=v;else if(t==1)o.mask=v;else if(t==3)o.router=v;else if(t==6)o.dns=v;else o.lease=v;
+    uint32_t v=u32(b+k);if(t==54)o.server=v;else if(t==1)o.mask=v;else if(t==3)o.router=v;else if(t==6)o.dns=v;else if(t==51)o.lease=v;else if(t==58)o.t1=v;else if(t==59)o.t2=v;
    }
   }
   k+=l;

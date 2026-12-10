@@ -18,3 +18,6 @@ Temporary IPv4-only VPN via Android TUN, userspace Ethernet/ARP bridge, software
 
 ## v0.7
 v0.5 and v0.6 ARM64 and host builds passed. Add opt-in bound HTTPS evidence and explicit physical gates (physical-test.md). No hardware/Internet acceptance yet; 45-second IPv4 lab remains limited, pairwise rekey/lease renewal unsupported.
+
+## v0.8
+Bounded 5-minute opt-in sessions, DHCP T1/T2 maintenance, gateway watchdog and elapsed-time shutdown. v0.7 CI passed; new code and physical acceptance pending. Full pairwise rekey, automatic recovery and MT7601 radio are not implemented.

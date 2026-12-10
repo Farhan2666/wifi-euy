@@ -4,6 +4,7 @@
 #include "station_lab.h"
 #include "protected_lab.h"
 #include "ip_bridge.h"
+#include "lease_maintenance.h"
 #include "RxPacket.h"
 #include "RadiotapBuilder.h"
 #include "sta/BssTable.h"
@@ -93,7 +94,8 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  Identity arm{radio};RxWorker rx(radio,queue,target,own);
  const auto start=Clock::now();auto now=[&](){return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-start).count());};
  unsigned sent=0,send_fail=0,heard=0,tun_drops=0;bool joined=false,network_started=false,m4_submitted=false;
- std::optional<net::IpBridge> bridge;uint32_t vpn_until=0;
+ std::optional<net::IpBridge> bridge;std::optional<net::LeaseMaintenance> lease_maintenance;
+ std::optional<net::GatewayWatch> gateway_watch;uint32_t vpn_until=0;unsigned consecutive_send_fail=0;
  struct CloseTun {TunPort* port;~CloseTun(){if(port)port->close();}} close_tun{tun};
  auto send=[&](const Frame& mpdu){
   Frame air=rt;air.insert(air.end(),mpdu.begin(),mpdu.end());
@@ -108,13 +110,15 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
  };
  auto protected_send=[&](const Frame& eth){
   auto mpdu=link.transmit(eth,seq.next());if(mpdu.empty())throw std::runtime_error("CCMP transmit refused");
-  return send(mpdu);
+  const bool ok=send(mpdu);if(ok)consecutive_send_fail=0;else if(++consecutive_send_fail>=12)throw std::runtime_error("Repeated USB transmit failure");
+  return ok;
  };
  std::string outcome="BSS not observed or unsupported WPA2 parameters";unsigned status=0,reason=0;
  try{
   uint32_t network_at=0;
   while((bridge?now()<vpn_until:now()<23000)&&!queue.ended.load()){
    if(tun&&tun->stopped()){outcome="VPN test stopped";break;}
+   if(lease_maintenance)lease_maintenance->ensure(now());
    std::deque<Frame> batch;{std::lock_guard<std::mutex> lk(queue.mu);batch.swap(queue.frames);}
    for(auto& f:batch){
     if(f[0]==kFcBeacon||f[0]==kFcProbeResp){if(table.observe(f.data(),f.size(),-50,channel,now()))++heard;}
@@ -128,6 +132,8 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
       if(!rekey.empty()&&!send(rekey))throw std::runtime_error("GTK acknowledgement USB TX failed");
       if(!eth.empty()){
        if(bridge){
+        lease_maintenance->ensure(now());gateway_watch->receive(eth,now());
+        if(lease_maintenance->receive(eth,now()))continue;
         auto result=bridge->receive(eth,now());
         if(!result.ip.empty()&&!tun->write(result.ip))++tun_drops;
         for(const auto& e:result.air)protected_send(e);
@@ -156,15 +162,27 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
       if(dhcp.state()!=net::DhcpLab::State::Ready){outcome="WPA2 key installed; DHCP/ARP test failed";break;}
       if(!tun){outcome="Encrypted DHCP and gateway ARP completed; internet not verified";break;}
       auto lease=dhcp.lease();if(!net::ip_unicast(lease.dns))throw std::runtime_error("No usable DHCP DNS; refusing VPN");
-      uint64_t safe_end=uint64_t(network_at)+uint64_t(lease.lease)*1000-5000;
-      if(safe_end<=uint64_t(now())+5000)throw std::runtime_error("Lease too short for VPN lab");
-      vpn_until=static_cast<uint32_t>(std::min<uint64_t>(safe_end,uint64_t(now())+45000));
+      uint32_t duration=tun->duration_ms();
+      if(duration!=45000&&duration!=300000)throw std::runtime_error("Unsupported VPN duration");
+      lease_maintenance.emplace(own,lease,network_at,[]{Secret<4> fresh;random_nonce(fresh);return net::u32(fresh.bytes.data());});
+      lease_maintenance->ensure(now());
+      gateway_watch.emplace(own,dhcp.gateway_mac(),lease.address,lease.router,now());
       bridge.emplace(own,lease,dhcp.gateway_mac());
       if(!tun->open(lease))throw std::runtime_error("Android VPN establishment refused");
+      vpn_until=now()+duration;
       outcome="VPN IPv4 lab session ended; external internet not verified";
      }
      if(bridge){
+      if(auto r=lease_maintenance->tick(now())){
+       if(r->broadcast)protected_send(r->frame);
+       else{
+        Frame packet(r->frame.begin()+14,r->frame.end());
+        for(const auto& e:bridge->from_tun(std::move(packet),now()))protected_send(e);
+       }
+      }
+      auto heartbeat=gateway_watch->tick(now());if(!heartbeat.empty())protected_send(heartbeat);
       for(unsigned i=0;i<8;++i){
+       lease_maintenance->ensure(now());if(tun->stopped())throw std::runtime_error("VPN stopped");
        auto packet=tun->read();if(packet.empty())break;
        for(const auto& e:bridge->from_tun(std::move(packet),now()))protected_send(e);
       }
@@ -194,6 +212,6 @@ std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
    "\nTX rejected: "+std::to_string(send_fail)+"\nRX queue drops: "+std::to_string(queue.drops.load())+
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
    "\nIdentity restored: "+(restored?"yes":"NO")+
-   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+" / GTK updates: "+std::to_string(link.group_rekeys)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
+   "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+" / GTK updates: "+std::to_string(link.group_rekeys)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+(lease_maintenance?"\nDHCP renewals: "+std::to_string(lease_maintenance->renewed)+" / renewal requests: "+std::to_string(lease_maintenance->requests)+" / rebind requests: "+std::to_string(lease_maintenance->rebinding_requests):"")+(gateway_watch?"\nGateway ARP checks: "+std::to_string(gateway_watch->checks)+" / replies: "+std::to_string(gateway_watch->confirmed):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
 }
 }

@@ -17,6 +17,6 @@ Use your own WPA2-Personal/CCMP AP, 2.4 GHz channel 1–11, with DHCP/DNS. Disab
 | End-to-end | opt-in example.com HTTPS result plus two-way TUN counters, other uplinks disabled, router observes matching adapter traffic | NOT RUN |
 | Failure behavior | detach, revoke VPN, AP off, incorrect password, timeout, no false connected label | NOT RUN |
 | Recovery | close VPN, reconnect adapter, repeat five times without leaked USB handles | NOT RUN |
-| Sustained stability | 30 min under traffic, rekeys, renewal, heat/power, packet loss, throughput | BLOCKED: lab is currently 45 s only |
+| Sustained stability | 30 min under traffic, rekeys, renewal, heat/power, packet loss, throughput | BLOCKED: lab is currently at most 5 min; test both 45 s and 5 min first, with short DHCP lease, AP disconnect, screen off and stop |
 
 Record commit SHA, Android/MIUI, phone model, dongle USB ID, channel, power setup, and exact failure stage. Redact SSID/BSSID, MAC and local IP if sharing publicly; never share password. Verify router traffic and disable other uplinks before any HTTPS success claim. A bound HTTPS response is evidence, not a guarantee of routing for every app. No ordinary socket fallback is present.
