@@ -5,8 +5,11 @@ on:
       - 'app/src/main/cpp/**'
       - 'app/src/main/java/**'
       - 'app/build.gradle'
+      - 'app/src/main/AndroidManifest.xml'
       - 'scripts/fetch-radio-deps.sh'
       - 'tests/native/**'
+      - 'scripts/test-core.sh'
+      - 'tests/*.java'
       - '.github/workflows/radio-lab.yml'
   workflow_dispatch:
 permissions:
