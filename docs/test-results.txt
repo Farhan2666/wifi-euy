@@ -1,1 +1,1 @@
-v0.7 diagnostic run 48549731358 PASS, radio run 48549731424 PASS (host tests and Android ARM64 build/lint). v0.8 adds lease renew/rebind, gateway watchdog and opt-in 5-minute sessions. CI and physical tests pending; no confirmed USB internet.
+v0.10 commit df2dac0b20d872c248474234120bd950a5383d3c: diagnostic (48604765961), native ARM64 build/lint and host station tests (48604765866) all PASS. Includes recovery policy tests. Added protected-network pipeline fixture; new CI pending. Physical acceptance NOT RUN. Native distribution licensing unresolved.

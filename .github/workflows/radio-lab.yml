@@ -38,7 +38,7 @@ jobs:
       - name: Test Android crypto provider on host
         run: |
           cmake -S tests/native -B /tmp/euy-crypto -G Ninja
-          cmake --build /tmp/euy-crypto --target crypto_vectors net_vectors ip_bridge_vectors rekey_vectors lease_vectors -j 2
+          cmake --build /tmp/euy-crypto --target crypto_vectors net_vectors ip_bridge_vectors rekey_vectors lease_vectors pipeline_vectors -j 2
           ctest --test-dir /tmp/euy-crypto --output-on-failure --no-tests=error
   android-radio:
     runs-on: ubuntu-24.04
