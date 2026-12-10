@@ -12,6 +12,17 @@ def inspect(path, mode):
             raise ValueError("duplicate APK archive entries")
         if "AndroidManifest.xml" not in names or "classes.dex" not in names:
             raise ValueError("missing Android manifest or DEX")
+        # AAPT may add a version qualifier; inspect both bundled brand assets.
+        for prefix, filename in (("mipmap-xxxhdpi", "ic_launcher.webp"),
+                                 ("drawable-nodpi", "wifi_euy_logo.webp")):
+            candidates = [n for n in names if n.startswith("res/" + prefix)
+                          and n.rsplit("/", 1)[-1] == filename]
+            if len(candidates) != 1:
+                raise ValueError("missing or ambiguous brand resource: " + filename)
+            icon = apk.read(candidates[0])
+            if len(icon) < 30 or icon[:4] != b"RIFF" or icon[8:12] != b"WEBP":
+                raise ValueError("invalid WebP brand resource: " + filename)
+        print("WiFi Euy launcher and in-app logo assets present")
         native = [n for n in names if n.startswith("lib/") and n.endswith(".so")]
         radio = "lib/arm64-v8a/libwifi_radio.so"
         if mode == "radio":

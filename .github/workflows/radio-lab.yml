@@ -6,6 +6,7 @@ on:
       - 'app/src/main/java/**'
       - 'app/build.gradle'
       - 'app/src/main/AndroidManifest.xml'
+      - 'app/src/main/res/**'
       - 'scripts/fetch-radio-deps.sh'
       - 'scripts/verify-apk.py'
       - 'scripts/build-radio-local.sh'
