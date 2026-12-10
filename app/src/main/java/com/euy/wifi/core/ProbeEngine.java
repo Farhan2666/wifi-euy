@@ -15,6 +15,13 @@ public final class ProbeEngine {
  for(int i=0;i<3;i++){byte[] b=new byte[4];int n=port.read(REQUEST_TYPE,REQUEST,SYS_CFG,0,b,TIMEOUT_MS);if(n!=4)return new Result(Status.SHORT_OR_FAILED,"Read "+(i+1)+": "+n+" / 4 byte");long v=littleEndian32(b);if(i==0)first=v;else if(first!=v)return new Result(Status.UNSTABLE,"Register berubah; perlu investigasi.");}
  String hex=String.format(Locale.ROOT,"SYS_CFG=0x%08x (3x read)",first);
  if(first==0||first==0xffffffffL)return new Result(Status.SUSPICIOUS,hex+"; perlu verifikasi.");
+ if(profile.strictRealtekInterface()){
+  // rtl8xxxu regs.h: chip cut bits 12–15, test-chip bit 23.
+  // These are revision hints, not an independent family signature.
+  int cut=(int)((first>>>12)&15);
+  if((first&(1L<<23))!=0)return new Result(Status.SUSPICIOUS,hex+"; test-chip flag aktif; tidak didukung.");
+  return new Result(Status.READ_OK,hex+"; cut="+cut+"; respons register stabil, bukan bukti tipe silikon atau koneksi.");
+ }
  return new Result(Status.READ_OK,hex+"; respons USB stabil, bukan bukti koneksi WiFi.");
  }
 

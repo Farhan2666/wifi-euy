@@ -1,6 +1,6 @@
 # WiFi Euy — Android USB Wi-Fi Lab
 
-**v0.11.0-alpha | Experimental USB diagnostics, radio and IPv4 VPN lab. Not a verified internet connection app.**
+**v0.12.0-alpha | Experimental USB diagnostics, radio and IPv4 VPN lab. Not a verified internet connection app.**
 
 Goal: ordinary USB Wi-Fi dongle through USB-C OTG on stock Android/Redmi Note 8, no root, custom ROM, external server or subscription.
 
@@ -26,7 +26,7 @@ bash scripts/fetch-radio-deps.sh
 gradle --no-daemon -PenableRadioLab=true :app:assembleDebug :app:lintDebug
 ```
 
-Native binary distribution remains pending third-party licensing review. Do not treat CI as evidence of a working dongle. The native sweep baseline 047daf22e3dcfe39c696b0f701f52d48d9ea3f01 passed all CI. v0.10 recovery and protected pipeline CI passed at 826dbae29707bc1ec42e62a3f2d908bc509e0c6c. v0.11 soak-mode CI passed at 0831b7eac5f3df2aa6ae6b4503a4a980085d4964. MT7601 offline transport work and packaging checks require new CI.
+Native binary distribution remains pending third-party licensing review. Do not treat CI as evidence of a working dongle. The native sweep baseline 047daf22e3dcfe39c696b0f701f52d48d9ea3f01 passed all CI. v0.10 recovery and protected pipeline CI passed at 826dbae29707bc1ec42e62a3f2d908bc509e0c6c. v0.11 soak-mode CI passed at 0831b7eac5f3df2aa6ae6b4503a4a980085d4964. MT7601 MCU and packaging CI passed at aacbab208fd594e70f4f606c871da14ce4522da7. v0.12 registry CI pending.
 
 ## Physical test and engineering notes
 Follow [Redmi Note 8 acceptance checklist](docs/physical-test.md) and [USB sweep](docs/usb-sweep.md). Test only your own/authorized WPA2-CCMP AP, disable other uplinks, and record exact device/USB identity. No firmware flashing, forced kernel detach or root.
@@ -41,3 +41,6 @@ Optional 30-minute soak test (not validated), suspend-aware native timer, indepe
 
 ## Budget chipset and local radio APK
 See [MT7601U port milestone](docs/mt7601-port.md). MT7601U remains diagnostic-only. For a local test build after installing the required SDK tools, run `bash scripts/build-radio-local.sh` in a Bash environment. This checks Java tests, pinned sources, native build/lint and APK packaging; it prints SHA-256 and copies the APK under app/build/local-radio. It does not install or upload an APK. See [distribution review](docs/distribution-review.md) before redistribution.
+
+## v0.12 multi-chipset registry
+Recognize additional exact USB IDs for inexpensive dongles, including RTL8188EU/FU, RTL8192 variants and MediaTek/Ralink families. Read-only diagnostics for selected 8188 IDs; ambiguous or unknown IDs remain descriptor-only. Radio allowlist unchanged. See [adapter registry](docs/adapter-registry.md). No newly enabled internet adapter.

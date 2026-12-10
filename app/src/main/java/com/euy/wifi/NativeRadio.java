@@ -1,6 +1,7 @@
 package com.euy.wifi;
 import android.hardware.usb.*;
 import com.euy.wifi.core.Chipset;
+import com.euy.wifi.core.UsbLayout;
 import com.euy.wifi.core.ScanSummary;
 import com.euy.wifi.core.ScanCatalog;
 import java.nio.charset.StandardCharsets;
@@ -12,8 +13,17 @@ final class NativeRadio {
  private NativeRadio(){}
  static boolean available(){return AVAILABLE;}
  static boolean supports(UsbDevice d){
-  String id=Chipset.id(d.getVendorId(),d.getProductId());
-  return id.equals("2357:012d")||id.equals("0bda:b812")||id.equals("0bda:b82c");
+  Chipset.Profile profile=Chipset.identify(d.getVendorId(),d.getProductId());
+  if(profile.backend!=Chipset.Backend.RTL8822B_LAB)return false;
+  for(int i=0;i<d.getInterfaceCount();i++){
+   UsbInterface it=d.getInterface(i);int in=0,out=0;
+   for(int j=0;j<it.getEndpointCount();j++){
+    UsbEndpoint ep=it.getEndpoint(j);
+    if(ep.getType()==UsbConstants.USB_ENDPOINT_XFER_BULK){if(ep.getDirection()==UsbConstants.USB_DIR_IN)in++;else out++;}
+   }
+   if(UsbLayout.permits(profile,it.getId(),it.getAlternateSetting(),it.getInterfaceClass(),it.getInterfaceSubclass(),it.getInterfaceProtocol(),in,out))return true;
+  }
+  return false;
  }
  static String scan(UsbManager manager,UsbDevice d,int channel){
   if(!AVAILABLE)throw new IllegalStateException("Radio lab not built");

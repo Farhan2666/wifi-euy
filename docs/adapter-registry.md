@@ -1,0 +1,9 @@
+# Multi-chipset candidate registry (v0.12 alpha)
+Source: Linux v6.12 tables at drivers/net/wireless/realtek/rtl8xxxu/core.c, mediatek/mt7601u/usb.c, mediatek/mt76/mt76x0/usb.c, mediatek/mt76/mt76x2/usb.c and ralink/rt2x00/rt2800usb.c. Existing Realtek native allowlist unchanged. Exact IDs classify candidates only; never infer chip from vendor or a seller label.
+- RTL8188EU/ETV (0bda:8179/0179), RTL8188FU (0bda:f179): add read-only SYS_CFG diagnostic, three reads, no force claim, exact vendor class/subclass/protocol ff/ff/ff and bulk IN/OUT at alternate setting zero; decode cut bits and refuse test-chip flag (rtl8xxxu/8188e.c, 8188f.c, regs.h, rtl8xxxu.h). Stable register is not independent proof of silicon or hardware readiness. OEM aliases remain descriptor-only.
+- MT7601U 148f:7601: unchanged exact ID read-only ASIC/MAC and MCU/DMA diagnostic. No live firmware loading.
+- Other registered chipsets (RTL8192EU/FU/CU, RTL8710BU, RTL8723BU, MediaTek MT7610U/MT7612U, legacy Ralink): descriptor-only; no vendor commands.
+- 148f:760a appears in both mt7601u and mt76x0; 7392:b711 appears in mt76x0 and mt76x2. Both explicitly ambiguous and descriptor-only.
+- Native RTL8822B family: still only 2357:012d, 0bda:b812, 0bda:b82c; Java requires vendor interface 0 alt 0 with bulk IN/OUT; native independently checks its existing allowlist and station capability. No expansion of TX support.
+- Report standard USB device revision/identity and interface class/subclass/protocol/alt/endpoints; no USB serial or raw data dump. Malformed/mismatched device header blocks register reads. Unknown device and ZeroCD get descriptors only; no guessed probe, writes or mode switching.
+- All CI at aacbab208fd594e70f4f606c871da14ce4522da7 passed (48609127120/48609127473). New registry tests and Android builds pending. Physical hardware still not verified. Linux GPL-2.0-only references; no imported firmware, no blanket app relicensing.
