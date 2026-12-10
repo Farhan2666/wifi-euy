@@ -59,6 +59,55 @@ public final class Mt7601Mcu {
   int event=(int)((info>>>20)&15);
   return event==0?Ack.DONE:event==1?Ack.ERROR:event==2?Ack.RETRY:Ack.IGNORE;
  }
+ /**
+  * Serialized command-response channel for a prepared MCU, currently synthetic only.
+  * A port must start with its response endpoint drained, have exclusive ownership,
+  * and enforce every transfer timeout. A failed transaction poisons the channel:
+  * it cannot be reused until a separately prepared USB/MCU session is established.
+  */
+ public interface CommandPort {
+  int send(byte[] packet,int timeoutMs)throws IOException;
+  byte[] receive(int timeoutMs)throws IOException;
+  boolean cancelled();
+ }
+ public static final class CommandSession {
+  private final CommandPort port;
+  private final Sequence sequence=new Sequence();
+  private boolean failed;
+  public CommandSession(CommandPort p){
+   if(p==null)throw new IllegalArgumentException("Missing MCU command port");
+   port=p;
+  }
+  public synchronized boolean failed(){return failed;}
+  private void ensureActive()throws IOException{
+   if(failed)throw new IOException("MCU command channel requires fresh preparation");
+   if(port.cancelled())throw new IOException("MCU command cancelled");
+  }
+  /** An ACK timeout, explicit error/retry, short send or cancellation aborts.
+   * Never resubmit a possibly executed command. A sequence is nonzero even
+   * after wrap; the caller must verify physical response ordering on hardware.
+   */
+  public synchronized void execute(int command,byte[] data)throws IOException{
+   // Validate before consuming a sequence or touching USB.
+   commandPacket(command,0,data);
+   try{
+    ensureActive();
+    int seq=sequence.next();
+    byte[] frame=commandPacket(command,seq,data);
+    if(port.send(frame,500)!=frame.length)throw new IOException("Short MCU command transfer");
+    ensureActive();
+    for(int i=0;i<5;i++){
+     byte[] response=port.receive(300);
+     ensureActive();
+     Ack result=acknowledgement(response,seq);
+     if(result==Ack.DONE)return;
+     if(result==Ack.ERROR||result==Ack.RETRY)
+      throw new IOException("MCU returned "+result+"; no automatic resend");
+    }
+    throw new IOException("MCU acknowledgement timeout");
+   }catch(IOException|RuntimeException e){failed=true;throw e;}
+  }
+ }
  /** Abstract transport for a future exclusive USB session; no live adapter implementation yet.
   * Implementations must enforce transfer timeouts; cancellation is checked between transfers.
   * control follows Android/libusb transfer lengths, including zero-length control writes.
@@ -83,7 +132,10 @@ public final class Mt7601Mcu {
   return n;
  }
  private static long read(PreparedPort p,int reg)throws IOException{
-  byte[] b=new byte[4];control(p,0xc0,7,0,reg,b,300);return u32(b,0);
+  byte[] b=new byte[4];control(p,0xc0,7,0,reg,b,300);
+  long value=u32(b,0);
+  if(value==0xffffffffL)throw new IOException("Suspicious register read at 0x"+Integer.toHexString(reg));
+  return value;
  }
  private static void write(PreparedPort p,int req,int reg,long value)throws IOException{
   byte[] empty=new byte[0];control(p,0x40,req,(int)(value&65535),reg,empty,300);
@@ -107,7 +159,8 @@ public final class Mt7601Mcu {
    check(p);int sent=p.bulkCommandOut(packet,1000);check(p);
    if(sent!=packet.length)throw new IOException("Short firmware bulk transfer");
    long idx=read(p,CPU_INDEX);
-   if(idx==0xffffffffL)throw new IOException("Invalid FCE descriptor index");
+   // Do not increment to the reserved all-ones/suspicious value.
+   if(idx>=0xfffffffeL)throw new IOException("Invalid FCE descriptor index");
    write(p,2,CPU_INDEX,idx+1);
    waitReg(p,MCU_READY,0x80000000L,0x80000000L,50);
    ++blocks;pos+=n;

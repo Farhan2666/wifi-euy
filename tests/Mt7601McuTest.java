@@ -60,6 +60,12 @@ public final class Mt7601McuTest {
   check(Arrays.equals(Arrays.copyOfRange(tail,4,7),Arrays.copyOfRange(fw,96+0x3800,96+0x3800+3)),"chunk copies actual image bytes");
   check(Arrays.equals(f.ivb,Arrays.copyOfRange(fw,32,96))&&f.bootCalls==1,"IVB after all blocks");
   check(f.regs.get(0x9a8)==3L,"FCE descriptor advancement");
+  Fake badReg=new Fake();badReg.regs.put(0x730,0xffffffffL);
+  refused(()->execute(badReg,fw),"all-ones boot read is not proof of readiness");
+  check(badReg.packets.isEmpty()&&badReg.bootCalls==0,"suspicious boot read prevents writes");
+  Fake badReady=new Fake();badReady.neverReady=true;badReady.regs.put(0x734,0xffffffffL);
+  refused(()->execute(badReady,fw),"all-ones MCU ready read rejected");
+  check(badReady.packets.size()==1&&badReady.bootCalls==0,"suspicious MCU ready aborts upload");
   Fake warm=new Fake();warm.regs.put(0x730,1L);
   check(execute(warm,fw).alreadyRunning&&warm.packets.isEmpty()&&warm.bootCalls==0,"running firmware not overwritten");
   Fake hash=new Fake();byte[] wrong=Mt7601Mcu.sha256(fw);wrong[0]^=1;
