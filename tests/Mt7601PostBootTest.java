@@ -274,7 +274,7 @@ public final class Mt7601PostBootTest {
   fail(br::tuneChannel,Mt7601PostBoot.Stage.RF_CHANNEL,true,"power readback mismatch aborts");
   byte[] extra=calibration();extra[0xf0]=(byte)255;
   try{Mt7601RfPlan.create(Mt7601Efuse.parse(extra),6,0x7ff,true,0x00200000L);throw new AssertionError("erased rate byte accepted");}
-  catch(IOException invalid){check(invalid.getMessage().contains("Additional rate"),"unknown extra EEPROM rate slot refused");}
+  catch(IOException erasedRateException){check(erasedRateException.getMessage().contains("Additional rate"),"unknown extra EEPROM rate slot refused");}
   byte[] own={2,1,2,3,4,5},ap={2,6,7,8,9,10};
   long oldOwn=cal.get(0x1008),oldHigh=cal.get(0x100c),oldFilter=cal.get(0x1400);
   cal.regs.put(0x106c,0xffffffffL);
