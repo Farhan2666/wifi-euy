@@ -237,7 +237,7 @@ public final class Mt7601PostBoot {
   /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
   void armResponses()throws IOException;
  }
- public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION,RF_THERMAL,RF_CHANNEL}
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION,RF_THERMAL,RF_CHANNEL,STATION_IDENTITY,STATION_CLEAR}
  public static final class Failure extends IOException {
   public final Stage stage;public final boolean deviceMayHaveChanged;
   Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
@@ -249,6 +249,10 @@ public final class Mt7601PostBoot {
   private final long asic,revision;
   private boolean attemptedRf,attemptedInitialCal,attemptedIqCal,attemptedThermal,attemptedChannel;
   private ThermalCalibration thermalCalibration;
+  private ChannelCalibration tuned;
+  private boolean attemptedStation,attemptedClear;
+  private long[] stationRestore;
+  private StationIdentity station;
   private IqCalibration iqCalibration;
   private InitialCalibration initialCalibration;
   private Mt7601RfPlan.Plan rfPlan;
@@ -404,9 +408,74 @@ public final class Mt7601PostBoot {
     if(s.read(0x13d4)!=rfPlan.powerExtra7()||s.read(0x13dc)!=rfPlan.powerExtra9())
      throw new IOException("Extra power register mismatch");
     s.identity(asic,revision);
-    return new ChannelCalibration(rfPlan.channel,rfPlan.frequencyMHz,rfPlan.defaultAgc());
+    tuned=new ChannelCalibration(rfPlan.channel,rfPlan.frequencyMHz,rfPlan.defaultAgc());return tuned;
    }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
   }
+  // Linux v6.12 mac.c set_macaddr/mac_wcid_setup, usb.c addr_wr and
+  // main.c BSS_CHANGED_BSSID/sta_add. Single station (WCID 1) only.
+  private static final int[] STATION_REGS={0x1008,0x100c,0x1010,0x1014,0xa804,0x1808,0x180c,0x106c,0x1400,0x1114};
+  /**
+   * Idle-MAC station identity staging on synthetic transport. The future
+   * caller must use the same validated adapter MAC for StationRadio.
+   * No key installation, MAC enable, RF output or actual association.
+   * Not called by Android. A failed transaction requires a fresh session.
+   */
+  public synchronized StationIdentity prepareStation(byte[] own,byte[] bssid)throws Failure{
+   Session s=session;s.stage=Stage.STATION_IDENTITY;s.changed=false;
+   try{
+    if(tuned==null||attemptedStation||commands.failed())
+     throw new IOException("Fresh successful channel tuning required");
+    attemptedStation=true;
+    if(own==null||bssid==null||own.length!=6||bssid.length!=6)
+     throw new IOException("Invalid station address length");
+    byte[] a=own.clone(),b=bssid.clone();
+    if(!unicast(a)||!unicast(b)||java.util.Arrays.equals(a,b))
+     throw new IOException("Invalid station or selected BSSID");
+    s.identity(asic,revision);rfPlan.checkAlc(s.read(0x13b0));
+    // Require empty cipher configuration and no autonomous beacon.
+    for(int i=0;i<4;i++)if(s.read(0xb000+i*4)!=0)
+     throw new IOException("Shared key cipher mode is not empty");
+    for(int i=0;i<128;i++)if((s.read(0xa800+i*4)&0x40e)!=0)
+     throw new IOException("Hardware pairwise cipher mode is not empty");
+    if((s.read(0x1114)&0x1f0000L)!=0)
+     throw new IOException("Autonomous beacon or TSF mode active");
+    long[] old=new long[STATION_REGS.length];
+    for(int i=0;i<old.length;i++){
+     // Erased WCID addresses and all-drop bitmap legitimately allow all ones.
+     int reg=STATION_REGS[i];
+     old[i]=(reg==0x1808||reg==0x180c||reg==0x106c)?s.readWord(reg):s.read(reg);
+    }
+    long[] expected={macLow(a),macHigh(a)|0xff0000L,macLow(b),macHigh(b),0,macLow(b),macHigh(b),
+      old[7]&~2L,0x17f9fL,old[9]&~0x1f0000L};
+    for(int i=0;i<expected.length;i++)s.write(STATION_REGS[i],expected[i]);
+    for(int i=0;i<expected.length;i++)if(s.readWord(STATION_REGS[i])!=expected[i])
+     throw new IOException("Station identity readback mismatch");
+    s.identity(asic,revision);
+    stationRestore=old;station=new StationIdentity(a,b,tuned.channel);return station;
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
+  /**
+   * Restore saved idle register state once. No retry after uncertain
+   * transport or state; no key material is read or stored.
+   */
+  public synchronized void clearPreparedStation()throws Failure{
+   Session s=session;s.stage=Stage.STATION_CLEAR;s.changed=false;
+   try{
+    if(station==null||stationRestore==null||attemptedClear||commands.failed())
+     throw new IOException("No restorable station identity");
+    attemptedClear=true;s.identity(asic,revision);
+    for(int i=0;i<STATION_REGS.length;i++)s.write(STATION_REGS[i],stationRestore[i]);
+    for(int i=0;i<STATION_REGS.length;i++)if(s.readWord(STATION_REGS[i])!=stationRestore[i])
+     throw new IOException("Station identity restoration mismatch");
+    s.identity(asic,revision);
+    station=null;stationRestore=null;
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
+  private static boolean unicast(byte[] a){
+   if((a[0]&1)!=0)return false;for(byte v:a)if(v!=0)return true;return false;
+  }
+  private static long macLow(byte[] a){return (a[0]&255L)|((a[1]&255L)<<8)|((a[2]&255L)<<16)|((a[3]&255L)<<24);}
+  private static long macHigh(byte[] a){return (a[4]&255L)|((a[5]&255L)<<8);}
   private void rxdc()throws IOException{
    Session s=session;s.idle();
    Exception primary=null;
@@ -459,6 +528,13 @@ public final class Mt7601PostBoot {
  public static final class ChannelCalibration {
   public final int channel,frequencyMHz,agc;
   ChannelCalibration(int channel,int frequency,int agc){this.channel=channel;frequencyMHz=frequency;this.agc=agc;}
+ }
+ public static final class StationIdentity {
+  private final byte[] own,bssid;
+  public final int channel,wcid=1;
+  StationIdentity(byte[] own,byte[] bssid,int ch){this.own=own.clone();this.bssid=bssid.clone();channel=ch;}
+  public byte[] own(){return own.clone();}
+  public byte[] bssid(){return bssid.clone();}
  }
  private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
  // Keep duplicate register writes and indexed BBP ordering intact.
@@ -514,9 +590,11 @@ public final class Mt7601PostBoot {
    int n=p.control(type,req,value,idx,b,300);check();
    if(n!=b.length)throw new IOException("Short transfer at register 0x"+Integer.toHexString(idx));
   }
+  long readWord(int reg)throws IOException{
+   byte[] b=new byte[4];transfer(0xc0,7,0,reg,b);return ProbeEngine.littleEndian32(b);
+  }
   long read(int reg)throws IOException{
-   byte[] b=new byte[4];transfer(0xc0,7,0,reg,b);
-   long v=ProbeEngine.littleEndian32(b);
+   long v=readWord(reg);
    if(v==0xffffffffL)throw new IOException("Unavailable register 0x"+Integer.toHexString(reg));
    return v;
   }

@@ -15,7 +15,7 @@ public final class Mt7601PostBootTest {
   int rfTrim=-1,sample=12,tempReads;
   boolean stuckTemp,badBbpEcho,badRfEcho,allowIq,stuckRxdc,failRxdcAck,failDisable;
   int rxdcStarts,rxdcReads,rxdcStops,rxEnables;
-  boolean rxdcInProgress,allowThermal,stuckTssi,allowChannel,badPowerReadback;
+  boolean rxdcInProgress,allowThermal,stuckTssi,allowChannel,badPowerReadback,badStationReadback;
   int tssiRead,tssiPolls;
   int[] tssiSamples={-10,30,-5,5};
   final List<Long> calibrationValues=new ArrayList<>();
@@ -26,7 +26,7 @@ public final class Mt7601PostBootTest {
   public int control(int t,int q,int v,int i,byte[] b,int ms){
    controls++;
    if(ms!=300)throw new AssertionError("timeout");
-   if(t==0xc0&&q==7&&v==0&&b.length==4){le(b,0,wrongIdentity&&i==0?0x76100001L:active&&i==0x1004?4:badPowerReadback&&i==0x1324?get(i)^1:get(i));return 4;}
+   if(t==0xc0&&q==7&&v==0&&b.length==4){le(b,0,wrongIdentity&&i==0?0x76100001L:active&&i==0x1004?4:badPowerReadback&&i==0x1324?get(i)^1:badStationReadback&&i==0x1010&&get(i)!=0?get(i)^1:get(i));return 4;}
    if(t==0x40&&q==2&&b.length==0){
     writes++;int base=i&~3,shift=(i&2)*8;
     long val=(get(base)&~(65535L<<shift))|((long)v<<shift);
@@ -98,7 +98,7 @@ public final class Mt7601PostBootTest {
     }
    }else if(cal){calibrations.add((int)id);calibrationValues.add(value);}
    else if(cmd==8){
-    int addr=(int)u32(b,4);for(int i=8;i<4+len;i+=4)mem.put(addr+i-8,u32(b,i));
+    int addr=(int)u32(b,4);for(int i=8;i<4+len;i+=4){mem.put(addr+i-8,u32(b,i));regs.put(addr+i-8-0x410000,u32(b,i));}
    }else throw new AssertionError("unexpected MCU command");
    return b.length;
   }
@@ -123,6 +123,10 @@ public final class Mt7601PostBootTest {
  static Mt7601PostBoot.Result readyIq(Fake f,Mt7601Efuse.Profile p)throws IOException{
   Mt7601PostBoot.Result result=run(f,512);f.allowRf=true;f.regs.put(0x13b0,0x00200000L);
   result.prepareRfTables(p,6,0x7ff,true);result.calibrateOscillator();f.allowIq=true;return result;
+ }
+ static Mt7601PostBoot.Result readyStation(Fake f,Mt7601Efuse.Profile p)throws IOException{
+  Mt7601PostBoot.Result result=readyIq(f,p);result.calibrateIq();f.allowThermal=true;
+  result.calibrateThermal();f.allowChannel=true;result.tuneChannel();return result;
  }
  public static void main(String[] args)throws Exception{
   Fake f=new Fake();Mt7601PostBoot.Result x=run(f,512);
@@ -271,6 +275,32 @@ public final class Mt7601PostBootTest {
   byte[] extra=calibration();extra[0xf0]=(byte)255;
   try{Mt7601RfPlan.create(Mt7601Efuse.parse(extra),6,0x7ff,true,0x00200000L);throw new AssertionError("erased rate byte accepted");}
   catch(IOException invalid){check(invalid.getMessage().contains("Additional rate"),"unknown extra EEPROM rate slot refused");}
+  byte[] own={2,1,2,3,4,5},ap={2,6,7,8,9,10};
+  long oldOwn=cal.get(0x1008),oldHigh=cal.get(0x100c),oldFilter=cal.get(0x1400);
+  cal.regs.put(0x106c,0xffffffffL);
+  Mt7601PostBoot.StationIdentity si=calibrated.prepareStation(own,ap);
+  check(si.channel==6&&si.wcid==1&&Arrays.equals(si.own(),own)&&Arrays.equals(si.bssid(),ap),"selected station identity");
+  check(cal.get(0x1008)==0x03020102L&&cal.get(0x100c)==0xff0504L,"station MAC and mask");
+  check(cal.get(0x1010)==0x08070602L&&cal.get(0x1014)==0x0a09L,"selected BSSID");
+  check(cal.get(0x1808)==0x08070602L&&cal.get(0x180c)==0x0a09L&&cal.get(0xa804)==0,"single WCID with no cipher");
+  check(cal.get(0x106c)==0xfffffffdL&&cal.get(0x1400)==0x17f9f&&cal.get(0x1004)==0,"station RX filter and idle MAC");
+  byte[] copy=si.own();copy[0]=0;check(si.own()[0]==2,"immutable station identity");
+  fail(()->calibrated.prepareStation(own,ap),Mt7601PostBoot.Stage.STATION_IDENTITY,false,"no identity rearm");
+  calibrated.clearPreparedStation();
+  check(cal.get(0x1008)==oldOwn&&cal.get(0x100c)==oldHigh&&cal.get(0x1400)==oldFilter&&cal.get(0x106c)==0xffffffffL&&cal.get(0x1808)==0xffffffffL&&cal.get(0xa804)==1,"restore saved idle state");
+  fail(calibrated::clearPreparedStation,Mt7601PostBoot.Stage.STATION_CLEAR,false,"no repeated restore");
+  fail(()->unprepared.prepareStation(own,ap),Mt7601PostBoot.Stage.STATION_IDENTITY,false,"tuned channel required");
+  Fake badAddr=new Fake();Mt7601PostBoot.Result ba=readyStation(badAddr,profile);int addrWrites=badAddr.writes;
+  fail(()->ba.prepareStation(own,new byte[]{1,0,0,0,0,0}),Mt7601PostBoot.Stage.STATION_IDENTITY,false,"multicast BSSID refused");
+  check(badAddr.writes==addrWrites,"invalid address no writes");
+  Fake cipher=new Fake();Mt7601PostBoot.Result ci=readyStation(cipher,profile);cipher.regs.put(0xa808,4L);
+  int cipherWrites=cipher.writes;
+  fail(()->ci.prepareStation(own,ap),Mt7601PostBoot.Stage.STATION_IDENTITY,false,"nonempty cipher mode refused");
+  check(cipher.writes==cipherWrites,"cipher mismatch no identity writes");
+  Fake mismatch=new Fake();Mt7601PostBoot.Result mi=readyStation(mismatch,profile);mismatch.badStationReadback=true;mismatch.regs.put(0x1010,0L);
+  fail(()->mi.prepareStation(own,ap),Mt7601PostBoot.Stage.STATION_IDENTITY,true,"station readback failure");
+  fail(mi::clearPreparedStation,Mt7601PostBoot.Stage.STATION_CLEAR,false,"uncertain station cannot blindly restore");
+  check(mismatch.get(0x1004)==0,"MAC idle despite failed readback");
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }
