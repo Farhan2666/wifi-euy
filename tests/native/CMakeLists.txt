@@ -46,3 +46,11 @@ target_include_directories(mt7601_station_vectors PRIVATE "${CMAKE_CURRENT_SOURC
 target_link_libraries(mt7601_station_vectors PRIVATE Threads::Threads)
 add_test(NAME mt7601_station_adapter COMMAND mt7601_station_vectors)
 set_tests_properties(mt7601_station_adapter PROPERTIES TIMEOUT 10)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(HOST_USB REQUIRED IMPORTED_TARGET libusb-1.0>=1.0.27)
+add_executable(mt7601_usb_vectors mt7601_usb_vectors.cpp ../../app/src/main/cpp/mt7601_usb_link.cpp)
+target_include_directories(mt7601_usb_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp")
+target_link_libraries(mt7601_usb_vectors PRIVATE PkgConfig::HOST_USB Threads::Threads)
+add_test(NAME mt7601_usb_transport COMMAND mt7601_usb_vectors)
+set_tests_properties(mt7601_usb_transport PROPERTIES TIMEOUT 10)
