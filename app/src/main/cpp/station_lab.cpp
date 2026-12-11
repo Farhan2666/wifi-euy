@@ -2,6 +2,7 @@
 // Bounded infrastructure WPA2, protected DHCP and gateway ARP experiment.
 // Reuses Devourer's StationSm and BssTable, not its privileged Linux TAP.
 #include "station_lab.h"
+#include "mt7601_station_radio.h"
 #include "protected_lab.h"
 #include "ip_bridge.h"
 #include "lease_maintenance.h"
@@ -248,6 +249,18 @@ std::string join_station(StationRadio& radio,uint8_t channel,const std::string& 
    "\nProtocol status: "+std::to_string(status)+" / reason enum: "+std::to_string(reason)+
    "\nIdentity restored: "+(restored?"yes":"NO")+
    "\nCCMP RX accepted: "+std::to_string(link.rx_ok)+" / bad MIC: "+std::to_string(link.mic_fail)+" / replay rejected: "+std::to_string(link.replayed)+" / GTK updates: "+std::to_string(link.group_rekeys)+"\n"+dhcp.report()+(bridge?"\nIPv4 outbound: "+std::to_string(bridge->to_air)+" / inbound: "+std::to_string(bridge->to_tun)+" / dropped: "+std::to_string(bridge->dropped+tun_drops):"")+(lease_maintenance?"\nDHCP renewals: "+std::to_string(lease_maintenance->renewed)+" / renewal requests: "+std::to_string(lease_maintenance->requests)+" / rebind requests: "+std::to_string(lease_maintenance->rebinding_requests):"")+(gateway_watch?"\nGateway ARP checks: "+std::to_string(gateway_watch->checks)+" / replies: "+std::to_string(gateway_watch->confirmed):"")+"\nTest ended. VPN closed; no persistent association. Internet not verified. DHCP lease may remain until expiry.";
+}
+std::string join_mt7601(mt7601::StationPort& port,mt7601::Fcs fcs,uint8_t channel,
+                        const std::array<uint8_t,6>& own,const std::string& ssid,
+                        const std::array<uint8_t,6>& target,const char* password,TunPort* tun){
+ mt7601::StationAdapter backend(port,channel,own,target,fcs);
+ // Existing engine owns and joins the RX worker before it returns.
+ // Explicit close is also needed on early exits before arm was attempted.
+ try{
+  auto report=join_station(backend,channel,ssid,target,password,tun);
+  if(!backend.clear())report+="\nMT7601U cleanup failed; unplug adapter before retest";
+  return report;
+ }catch(...){if(tun)tun->close();backend.clear();throw;}
 }
 std::string join_test(IRadio& radio,uint8_t channel,const std::string& ssid,
                       const std::array<uint8_t,6>& target,const char* password,TunPort* tun){
