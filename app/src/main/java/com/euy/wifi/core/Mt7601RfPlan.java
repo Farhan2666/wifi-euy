@@ -204,7 +204,7 @@ public final class Mt7601RfPlan {
    conf2=u8(b,0x42)|(u8(b,0x43)<<8);
    slope=u8(b,0x6e);target=u8(b,0xd0);txOffset=u8(b,0x76);
    for(int i=0;i<14;i++)perChannel[i]=u8(b,0x52+i);
-   for(int i=0;i<10;i++)rate[i]=u8(b,0xde+i);
+   for(int i=0;i<rate.length;i++)rate[i]=u8(b,0xde+i);
    for(int i=0;i<3;i++)group[i]=u8(b,0x6f+i);
   }
   private static int u8(byte[] b,int i){return b[i]&255;}
