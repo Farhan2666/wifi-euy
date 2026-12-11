@@ -244,7 +244,9 @@ public final class Mt7601PostBootTest {
   check(Mt7601Thermal.mode(351,true)==Mt7601Thermal.Mode.HIGH&&Mt7601Thermal.mode(350,true)==Mt7601Thermal.Mode.NORMAL&&Mt7601Thermal.mode(-250,true)==Mt7601Thermal.Mode.LOW,"initial temperature thresholds");
   check(Mt7601Thermal.pllProtection(50,true)&&!Mt7601Thermal.pllProtection(51,true)&&!Mt7601Thermal.pllProtection(-50,false)&&Mt7601Thermal.pllProtection(-51,false),"PLL hysteresis boundaries");
   check(!Mt7601Thermal.recalibrateDpd(450,0)&&Mt7601Thermal.recalibrateDpd(-451,0),"DPD recalibration threshold");
-  check(Mt7601Thermal.linearToDb(1)==0&&Mt7601Thermal.linearToDb(2)>0&&Mt7601Thermal.linearToDb(40)==Mt7601Thermal.linearToDb(10*4),"fixed-point logarithm");
+  // Golden values from the pinned integer approximation (not ideal log10).
+  int[] linear={1,2,3,10,40,255,65535},db={3,195,305,638,1023,1543,3087};
+  for(int i=0;i<linear.length;i++)check(Mt7601Thermal.linearToDb(linear[i])==db[i],"fixed-point logarithm reference "+linear[i]);
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }
