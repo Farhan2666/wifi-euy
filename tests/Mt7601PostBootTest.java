@@ -15,7 +15,7 @@ public final class Mt7601PostBootTest {
   int rfTrim=-1,sample=12,tempReads;
   boolean stuckTemp,badBbpEcho,badRfEcho,allowIq,stuckRxdc,failRxdcAck,failDisable;
   int rxdcStarts,rxdcReads,rxdcStops,rxEnables;
-  boolean rxdcInProgress,allowThermal,stuckTssi;
+  boolean rxdcInProgress,allowThermal,stuckTssi,allowChannel,badPowerReadback;
   int tssiRead,tssiPolls;
   int[] tssiSamples={-10,30,-5,5};
   final List<Long> calibrationValues=new ArrayList<>();
@@ -26,7 +26,7 @@ public final class Mt7601PostBootTest {
   public int control(int t,int q,int v,int i,byte[] b,int ms){
    controls++;
    if(ms!=300)throw new AssertionError("timeout");
-   if(t==0xc0&&q==7&&v==0&&b.length==4){le(b,0,wrongIdentity&&i==0?0x76100001L:active&&i==0x1004?4:get(i));return 4;}
+   if(t==0xc0&&q==7&&v==0&&b.length==4){le(b,0,wrongIdentity&&i==0?0x76100001L:active&&i==0x1004?4:badPowerReadback&&i==0x1324?get(i)^1:get(i));return 4;}
    if(t==0x40&&q==2&&b.length==0){
     writes++;int base=i&~3,shift=(i&2)*8;
     long val=(get(base)&~(65535L<<shift))|((long)v<<shift);
@@ -75,7 +75,7 @@ public final class Mt7601PostBootTest {
    boolean rf=cmd==12&&len>=8&&(u32(b,4)&0x80000000L)!=0;
    long id=len>=8?u32(b,4):0,value=len>=8?u32(b,8):0;
    boolean cal=cmd==31&&len==8&&(((id==1||id==9)&&value==0)||
-     (allowIq&&((id==6&&value<=1)||((id==4||id==5||id==8)&&value==0)||id==7)));
+     (allowIq&&((id==6&&(value<=1||(allowChannel&&(value==0x10000||value==0x10001))))||((id==4||id==5||id==8)&&value==0)||id==7)));
    boolean dc=allowIq&&cmd==12&&((len==32&&u32(b,4)==0x4000009eL&&u32(b,8)==0x8d&&u32(b,12)==0x4000009fL&&u32(b,16)==0xfc&&u32(b,20)==0x4000009eL&&u32(b,24)==0x8c&&u32(b,28)==0x4000009fL&&u32(b,32)==0x4c)||
       (len==16&&u32(b,4)==0x4000009eL&&u32(b,8)==0x8d&&u32(b,12)==0x4000009fL&&u32(b,16)==0xe0));
    boolean therm=allowThermal&&cmd==12&&len>=8&&u32(b,4)>=0x40000000L&&u32(b,4)<=0x400000ffL;
@@ -116,6 +116,7 @@ public final class Mt7601PostBootTest {
  static byte[] calibration(){
   byte[] e=new byte[256];e[0]=1;e[1]=0x76;e[3]=13;e[4]=2;e[9]=5;
   e[0x34]=0x11;e[0x39]=1;e[0x3a]=20;e[0x44]=5;e[0xd1]=10;
+  e[0xe3]=3;e[0xe7]=4;e[0xef]=5;
   Arrays.fill(e,0x52,0x52+14,(byte)6);e[0xde]=0x3f;e[0xdf]=2;
   return e;
  }
@@ -247,6 +248,29 @@ public final class Mt7601PostBootTest {
   // Golden values from the pinned integer approximation (not ideal log10).
   int[] linear={1,2,3,10,40,255,65535},db={3,195,305,638,1023,1543,3087};
   for(int i=0;i<linear.length;i++)check(Mt7601Thermal.linearToDb(linear[i])==db[i],"fixed-point logarithm reference "+linear[i]);
+  cal.allowChannel=true;cal.bbp.put(3,0x20);cal.bbp.put(4,0x38);cal.regs.put(0x132c,5L);
+  Mt7601PostBoot.ChannelCalibration ch=calibrated.tuneChannel();
+  check(ch.channel==6&&ch.frequencyMHz==2437&&ch.agc==46,"channel 6 and default AGC");
+  check(cal.rfValues.get(17<<8)==0xec&&cal.rfValues.get(18<<8)==0xee&&cal.rfValues.get(19<<8)==8&&cal.rfValues.get(20<<8)==0x51,"frequency readback");
+  check(cal.get(0x13b0)==0x00200006L&&cal.get(0x132c)==4&&(cal.bbp.get(3)&0x20)==0&&(cal.bbp.get(4)&0x38)==0,"20MHz and bounded ALC");
+  check(cal.bbp.get(62)==50&&cal.bbp.get(63)==50&&cal.bbp.get(64)==50&&cal.bbp.get(66)==46,"EEPROM gain and AGC");
+  check(cal.get(0x1314)==0x0000023fL&&cal.get(0x1318)==0x00000300L&&cal.get(0x131c)==0x00000400L&&cal.get(0x1324)==0x00000500L,"all five power words");
+  check(cal.get(0x13d4)==0x00040003L&&cal.get(0x13dc)==5L,"extended power register derivation");
+  check(cal.calibrationValues.subList(cal.calibrationValues.size()-2,cal.calibrationValues.size()).equals(Arrays.asList(0x10001L,0x10000L))&&cal.get(0x1004)==0,"bandwidth selection and idle MAC");
+  fail(calibrated::tuneChannel,Mt7601PostBoot.Stage.RF_CHANNEL,false,"channel cannot be replayed");
+  fail(unprepared::tuneChannel,Mt7601PostBoot.Stage.RF_CHANNEL,false,"thermal prerequisite");
+  Fake limit=new Fake();Mt7601PostBoot.Result lim=readyIq(limit,profile);lim.calibrateIq();limit.allowThermal=true;lim.calibrateThermal();limit.allowChannel=true;limit.regs.put(0x13b0,0x00100000L);
+  int beforeTune=limit.writes;
+  fail(lim::tuneChannel,Mt7601PostBoot.Stage.RF_CHANNEL,false,"changed ALC limit refused");
+  check(limit.writes==beforeTune,"changed ALC makes no writes");
+  Fake tuneFail=new Fake();Mt7601PostBoot.Result tune=readyIq(tuneFail,profile);tune.calibrateIq();tuneFail.allowThermal=true;tune.calibrateThermal();tuneFail.allowChannel=true;tuneFail.missingAck=true;
+  fail(tune::tuneChannel,Mt7601PostBoot.Stage.RF_CHANNEL,true,"channel frequency batch ACK failure");
+  check(tuneFail.get(0x13b0)==0x00200000L&&tuneFail.calibrations.size()==8,"no power or bandwidth update after failed frequency command");
+  Fake badRead=new Fake();Mt7601PostBoot.Result br=readyIq(badRead,profile);br.calibrateIq();badRead.allowThermal=true;br.calibrateThermal();badRead.allowChannel=true;badRead.badPowerReadback=true;
+  fail(br::tuneChannel,Mt7601PostBoot.Stage.RF_CHANNEL,true,"power readback mismatch aborts");
+  byte[] extra=calibration();extra[0xf0]=(byte)255;
+  try{Mt7601RfPlan.create(Mt7601Efuse.parse(extra),6,0x7ff,true,0x00200000L);throw new AssertionError("erased rate byte accepted");}
+  catch(IOException e){check(e.getMessage().contains("Additional rate"),"unknown extra EEPROM rate slot refused");}
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }

@@ -237,7 +237,7 @@ public final class Mt7601PostBoot {
   /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
   void armResponses()throws IOException;
  }
- public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION,RF_THERMAL}
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION,RF_THERMAL,RF_CHANNEL}
  public static final class Failure extends IOException {
   public final Stage stage;public final boolean deviceMayHaveChanged;
   Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
@@ -247,7 +247,8 @@ public final class Mt7601PostBoot {
   private final Session session;
   private final Mt7601Mcu.CommandSession commands;
   private final long asic,revision;
-  private boolean attemptedRf,attemptedInitialCal,attemptedIqCal,attemptedThermal;
+  private boolean attemptedRf,attemptedInitialCal,attemptedIqCal,attemptedThermal,attemptedChannel;
+  private ThermalCalibration thermalCalibration;
   private IqCalibration iqCalibration;
   private InitialCalibration initialCalibration;
   private Mt7601RfPlan.Plan rfPlan;
@@ -352,7 +353,58 @@ public final class Mt7601PostBoot {
     s.changed=true;
     for(byte[][] table:Mt7601Thermal.tables(mode))commands.executeBatch(12,table);
     s.identity(asic,revision);
-    return new ThermalCalibration(mode,protect,tssi);
+    thermalCalibration=new ThermalCalibration(mode,protect,tssi);return thermalCalibration;
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
+  /**
+   * Single channel, 20 MHz, synthetic-only continuation of the pinned
+   * Linux phy.c channel routine and EEPROM TX_PWR_CFG initialization.
+   * Requires every preceding stage to have completed in this session.
+   * No retuning/retry, MAC TX/RX enable, or physical safety assertion.
+   */
+  public synchronized ChannelCalibration tuneChannel()throws Failure{
+   Session s=session;s.stage=Stage.RF_CHANNEL;s.changed=false;
+   try{
+    if(thermalCalibration==null||attemptedChannel||commands.failed())
+     throw new IOException("Fresh successful thermal calibration required");
+    attemptedChannel=true;s.identity(asic,revision);
+    long alc=s.read(0x13b0);rfPlan.checkAlc(alc);
+    // Explicit 20 MHz, no extension channel. Keep other band bits.
+    long band=s.read(0x132c);
+    s.bbpWrite(3,s.bbpRead(3)&~0x20);
+    s.bbpWrite(4,s.bbpRead(4)&~0x18);
+    s.write(0x132c,band&~1L);
+    // RF frequency plan and EEPROM-derived gain/power. No default values.
+    s.changed=true;commands.executeBatch(12,rfPlan.channelBatches());
+    s.write(0x13b0,(alc&~0x3f3fL)|rfPlan.channelPowerIndex);
+    int gain=0x37-rfPlan.lnaGain;
+    commands.executeBatch(12,randomBatches(BBP_BASE,new int[]{62,gain,63,gain,64,gain}));
+    // Linux VCO routine, followed by the stored 20MHz filter selection.
+    s.rfWrite(0,4,0x0a);s.rfWrite(0,5,0x20);
+    s.rfWrite(0,4,s.rfRead(0,4)|0x80);s.pause(2);
+    s.bbpWrite(4,s.bbpRead(4)&~0x18);
+    calibrate(6,0x10001);calibrate(6,0x10000);
+    // Non-channel-14 CCK fixup; band and thermal tables remain 20MHz.
+    s.bbpWrite(4,s.bbpRead(4)&~0x20);s.bbpWrite(178,0xff);
+    long[] power=rfPlan.powerWords();
+    for(int i=0;i<power.length;i++)s.write(0x1314+4*i,power[i]);
+    s.write(0x13d4,rfPlan.powerExtra7());s.write(0x13dc,rfPlan.powerExtra9());
+    s.bbpWrite(66,rfPlan.defaultAgc());
+    // Read back the programmed state on the synthetic port. Register
+    // agreement is not a physical frequency/power measurement.
+    int[] freq=rfPlan.frequencyRegisters();
+    for(int i=0;i<freq.length;i++)if(s.rfRead(0,17+i)!=freq[i])
+     throw new IOException("RF frequency register mismatch");
+    if((s.bbpRead(3)&0x20)!=0||(s.bbpRead(4)&0x38)!=0||
+       (s.read(0x132c)&1)!=0||(s.read(0x13b0)&0x3f3fL)!=rfPlan.channelPowerIndex)
+     throw new IOException("Channel control readback mismatch");
+    rfPlan.checkAlc(s.read(0x13b0));
+    for(int i=0;i<power.length;i++)if(s.read(0x1314+4*i)!=power[i])
+     throw new IOException("Rate power register mismatch");
+    if(s.read(0x13d4)!=rfPlan.powerExtra7()||s.read(0x13dc)!=rfPlan.powerExtra9())
+     throw new IOException("Extra power register mismatch");
+    s.identity(asic,revision);
+    return new ChannelCalibration(rfPlan.channel,rfPlan.frequencyMHz,rfPlan.defaultAgc());
    }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
   }
   private void rxdc()throws IOException{
@@ -403,6 +455,10 @@ public final class Mt7601PostBoot {
   ThermalCalibration(Mt7601Thermal.Mode mode,boolean protect,Mt7601Thermal.Tssi tssi){
    this.mode=mode;pllProtected=protect;this.tssi=tssi;
   }
+ }
+ public static final class ChannelCalibration {
+  public final int channel,frequencyMHz,agc;
+  ChannelCalibration(int channel,int frequency,int agc){this.channel=channel;frequencyMHz=frequency;this.agc=agc;}
  }
  private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
  // Keep duplicate register writes and indexed BBP ordering intact.

@@ -198,7 +198,7 @@ public final class Mt7601RfPlan {
  /** Only retain calibration fields, not the EEPROM image or permanent MAC. */
  static final class Inputs {
   final int lna,refTemp,conf1,conf2,slope,target,txOffset;
-  final int[] perChannel=new int[14],rate=new int[10],group=new int[3];
+  final int[] perChannel=new int[14],rate=new int[20],group=new int[3];
   Inputs(byte[] b){
    lna=b[0x44];refTemp=b[0xd1];conf1=u8(b,0x36)|(u8(b,0x37)<<8);
    conf2=u8(b,0x42)|(u8(b,0x43)<<8);
@@ -214,7 +214,11 @@ public final class Mt7601RfPlan {
   private final int referenceTemp,tssiSlope,tssiGroupOffset;
   final boolean usesTssi;
   private final int[] rateOffsets;
-  private Plan(int ch,Mt7601Efuse.Profile p,int power,int[] rates){
+  private final long[] powerWords;
+  private final int alcLimit;
+  private Plan(int ch,Mt7601Efuse.Profile p,int power,int[] rates,int limit){
+   alcLimit=limit;powerWords=new long[5];
+   for(int i=0;i<20;i++)powerWords[i/4]|=(long)p.rfInputs.rate[i]<<(8*(i%4));
    channel=ch;frequencyMHz=2407+5*ch;initialTablePairs=163;frequencyTrim=p.frequencyTrim;
    lnaGain=p.rfInputs.lna;channelPowerIndex=power;referenceTemp=p.rfInputs.refTemp;rateOffsets=rates.clone();usesTssi=p.tssi;tssiSlope=p.rfInputs.slope;tssiGroupOffset=p.rfInputs.group[1];
   }
@@ -223,6 +227,14 @@ public final class Mt7601RfPlan {
    return Mt7601Thermal.tssi(samples,tssiSlope,tssiGroupOffset);
   }
   public int[] rateOffsets(){return rateOffsets.clone();}
+  long[] powerWords(){return powerWords.clone();}
+  void checkAlc(long current)throws IOException{
+   if(current<0||current>0xffffffffL||current==0xffffffffL||((current>>>16)&63)!=alcLimit)
+    throw new IOException("Hardware ALC limit changed after RF preparation");
+  }
+  int defaultAgc(){return (lnaGain-8)*2+0x34;}
+  long powerExtra7(){return ((powerWords[1]>>>8)&255)|((powerWords[2]&0xff00)<<8);}
+  long powerExtra9(){return (powerWords[4]>>>8)&255;}
   public int[] frequencyRegisters(){return FREQ[channel-1].clone();}
   // Temperature units follow the pinned driver's fixed-point slope, not Celsius.
   public int temperatureDelta(int rawSigned){
@@ -267,14 +279,21 @@ public final class Mt7601RfPlan {
   if(power<=0||power>limit)throw new IOException("Channel power index absent or exceeds hardware limit");
   if(hasTssi&&(in.slope==0||in.slope==255||in.txOffset==255||Arrays.stream(in.group).anyMatch(v->v==255)))
    throw new IOException("Incomplete TSSI calibration");
-  int[] offsets=new int[in.rate.length];
+  int[] offsets=new int[10];
   for(int i=0;i<offsets.length;i++){
    int v=in.rate[i];if(v>63)throw new IOException("Rate power calibration absent or invalid");
    offsets[i]=v>=32?v-64:v;
   }
+  // Narrow lab preflight: do not write the remaining raw rate-table slots
+  // unless all five EEPROM words contain only valid bounded s6 indices.
+  // Some real boards have reserved/erased slots; refuse those for now.
+  for(int i=10;i<in.rate.length;i++){
+   int v=in.rate[i];if(v>63||power+(v>=32?v-64:v)>limit)
+    throw new IOException("Additional rate power word absent or out of bounds");
+  }
   // Do not accept a positive rate offset which would exceed the hardware
   // index bound; this is only a conservative internal sanity check, not dBm.
   for(int v:offsets)if(power+v>limit)throw new IOException("Rate power exceeds hardware bound");
-  return new Plan(ch,p,power,offsets);
+  return new Plan(ch,p,power,offsets,limit);
  }
 }
