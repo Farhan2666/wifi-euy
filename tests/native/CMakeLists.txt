@@ -54,3 +54,10 @@ target_include_directories(mt7601_usb_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(mt7601_usb_vectors PRIVATE PkgConfig::HOST_USB Threads::Threads)
 add_test(NAME mt7601_usb_transport COMMAND mt7601_usb_vectors)
 set_tests_properties(mt7601_usb_transport PROPERTIES TIMEOUT 10)
+
+# Link the same transport against a complete libusb ABI fake, not a real USB device.
+add_executable(mt7601_usb_io_vectors mt7601_usb_io_vectors.cpp ../../app/src/main/cpp/mt7601_usb_link.cpp)
+target_include_directories(mt7601_usb_io_vectors PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../app/src/main/cpp" ${HOST_USB_INCLUDE_DIRS})
+target_link_libraries(mt7601_usb_io_vectors PRIVATE Threads::Threads)
+add_test(NAME mt7601_usb_io_faults COMMAND mt7601_usb_io_vectors)
+set_tests_properties(mt7601_usb_io_faults PROPERTIES TIMEOUT 10)
