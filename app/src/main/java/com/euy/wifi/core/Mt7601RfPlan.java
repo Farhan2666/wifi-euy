@@ -211,11 +211,16 @@ public final class Mt7601RfPlan {
  }
  public static final class Plan {
   public final int channel,frequencyMHz,initialTablePairs,frequencyTrim,lnaGain,channelPowerIndex;
-  private final int referenceTemp;
+  private final int referenceTemp,tssiSlope,tssiGroupOffset;
+  final boolean usesTssi;
   private final int[] rateOffsets;
   private Plan(int ch,Mt7601Efuse.Profile p,int power,int[] rates){
    channel=ch;frequencyMHz=2407+5*ch;initialTablePairs=163;frequencyTrim=p.frequencyTrim;
-   lnaGain=p.rfInputs.lna;channelPowerIndex=power;referenceTemp=p.rfInputs.refTemp;rateOffsets=rates.clone();
+   lnaGain=p.rfInputs.lna;channelPowerIndex=power;referenceTemp=p.rfInputs.refTemp;rateOffsets=rates.clone();usesTssi=p.tssi;tssiSlope=p.rfInputs.slope;tssiGroupOffset=p.rfInputs.group[1];
+  }
+  Mt7601Thermal.Tssi tssi(int[] samples)throws IOException{
+   if(!usesTssi)throw new IOException("TSSI feedback not enabled in EEPROM");
+   return Mt7601Thermal.tssi(samples,tssiSlope,tssiGroupOffset);
   }
   public int[] rateOffsets(){return rateOffsets.clone();}
   public int[] frequencyRegisters(){return FREQ[channel-1].clone();}

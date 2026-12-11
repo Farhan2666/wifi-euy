@@ -237,7 +237,7 @@ public final class Mt7601PostBoot {
   /** Arm a fresh, exclusively owned response endpoint after Q_SELECT. */
   void armResponses()throws IOException;
  }
- public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION}
+ public enum Stage {IDENTITY,RESET,DMA,COMMAND_QUEUE,MAC,BBP,WCID,VERIFY,RF_TABLES,RF_INITIAL_CALIBRATION,RF_IQ_CALIBRATION,RF_THERMAL}
  public static final class Failure extends IOException {
   public final Stage stage;public final boolean deviceMayHaveChanged;
   Failure(Stage s,boolean changed,Exception cause){super(s+": "+cause.getMessage()+"; no automatic retry",cause);stage=s;deviceMayHaveChanged=changed;}
@@ -247,7 +247,8 @@ public final class Mt7601PostBoot {
   private final Session session;
   private final Mt7601Mcu.CommandSession commands;
   private final long asic,revision;
-  private boolean attemptedRf,attemptedInitialCal,attemptedIqCal;
+  private boolean attemptedRf,attemptedInitialCal,attemptedIqCal,attemptedThermal;
+  private IqCalibration iqCalibration;
   private InitialCalibration initialCalibration;
   private Mt7601RfPlan.Plan rfPlan;
   Result(int m,int b,int v,Session s,Mt7601Mcu.CommandSession c,long a,long rev){
@@ -320,7 +321,38 @@ public final class Mt7601PostBoot {
     calibrate(7,initialCalibration.temperatureDelta);
     rxdc();
     s.identity(asic,revision);
-    return new IqCalibration(initialCalibration.temperatureDelta,2,6);
+    iqCalibration=new IqCalibration(initialCalibration.temperatureDelta,2,6);return iqCalibration;
+   }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
+  }
+  /**
+   * Third synthetic calibration segment: TSSI DC/gain and initial thermal
+   * tables. This remains unreachable from the Android bench allowlist.
+   * Internal calibration may generate RF stimulus; not an RF safety proof.
+   * No periodic live thermal loop, channel selection or station enable.
+   */
+  public synchronized ThermalCalibration calibrateThermal()throws Failure{
+   Session s=session;s.stage=Stage.RF_THERMAL;s.changed=false;
+   try{
+    if(iqCalibration==null||attemptedThermal||commands.failed())
+     throw new IOException("Fresh successful IQ calibration required");
+    attemptedThermal=true;s.identity(asic,revision);
+    Mt7601Thermal.Tssi tssi=null;
+    // Lab variant deliberately omits TSSI feedback on boards whose EEPROM
+    // disables it; this is narrower than the upstream unconditional routine.
+    if(rfPlan.usesTssi){
+     tssi=rfPlan.tssi(s.tssiSamples());
+     long alc=s.read(0x13b4);
+     s.write(0x13b4,(alc&~63L)|(tssi.initialOffset&63));
+    }
+    int delta=initialCalibration.temperatureDelta;
+    boolean protect=Mt7601Thermal.pllProtection(delta,false);
+    if(protect){s.rfWrite(4,4,6);s.rfWrite(4,10,s.rfRead(4,10)&~0x30);}
+    Mt7601Thermal.Mode mode=Mt7601Thermal.mode(delta,true);
+    // Explicit common and 20MHz baseline, even for NORMAL mode.
+    s.changed=true;
+    for(byte[][] table:Mt7601Thermal.tables(mode))commands.executeBatch(12,table);
+    s.identity(asic,revision);
+    return new ThermalCalibration(mode,protect,tssi);
    }catch(IOException|RuntimeException e){throw new Failure(s.stage,s.changed,e);}
   }
   private void rxdc()throws IOException{
@@ -363,6 +395,14 @@ public final class Mt7601PostBoot {
  public static final class IqCalibration {
   public final int temperatureDelta,rxdcPasses,mcuCalibrations;
   IqCalibration(int delta,int passes,int count){temperatureDelta=delta;rxdcPasses=passes;mcuCalibrations=count;}
+ }
+ public static final class ThermalCalibration {
+  public final Mt7601Thermal.Mode mode;
+  public final boolean pllProtected;
+  public final Mt7601Thermal.Tssi tssi;
+  ThermalCalibration(Mt7601Thermal.Mode mode,boolean protect,Mt7601Thermal.Tssi tssi){
+   this.mode=mode;pllProtected=protect;this.tssi=tssi;
+  }
  }
  private static void put(byte[] b,int i,int v){for(int k=0;k<4;k++)b[i+k]=(byte)(v>>>(k*8));}
  // Keep duplicate register writes and indexed BBP ordering intact.
@@ -500,6 +540,50 @@ public final class Mt7601PostBoot {
    write(0x504,0);write(0x50c,setting);write(0x504,bypass);
    if(read(0x50c)!=setting||read(0x504)!=bypass)throw new IOException("RF bypass restoration mismatch");
    return temp;
+  }
+  /** Four signed samples, restoring temporary registers before returning.
+   * No cleanup guarantee if USB is lost; any such session must be discarded.
+   */
+  int[] tssiSamples()throws IOException{
+   idle();
+   long setting=read(0x50c),bypass=read(0x504);
+   int vga=rfRead(5,3),mixer=rfRead(4,39),r47=bbpRead(47);
+   int r23=bbpRead(23),r58=bbpRead(58),r241=bbpRead(241);
+   if(bbpRead(22)!=0||bbpRead(244)!=0||bbpRead(21)!=0)
+    throw new IOException("TSSI trigger or reset already active");
+   int[] samples=new int[4];Exception primary=null;
+   try{
+    write(0x50c,0x30);write(0x504,0xc0030);write(MAC_CTRL,0);
+    bbpWrite(58,0);bbpWrite(241,2);bbpWrite(23,8);
+    rfWrite(5,3,8);rfWrite(4,39,0);
+    for(int i=0;i<4;i++){
+     rfWrite(4,39,(i&1)!=0?mixer:0);
+     bbpWrite(23,i<2?8:2);rfWrite(5,3,i<2?8:0x11);
+     bbpWrite(22,0);bbpWrite(244,0);bbpWrite(21,1);pause(1);bbpWrite(21,0);
+     bbpWrite(47,0x50);bbpWrite((i&1)!=0?244:22,(i&1)!=0?0x31:0x40);
+     boolean ready=false;
+     for(int j=0;j<20;j++){
+      if((bbpRead(47)&0x10)==0){ready=true;break;}
+      if(j<19)pause(1);
+     }
+     if(!ready)throw new IOException("TSSI measurement timeout");
+     bbpWrite(47,0x40);samples[i]=(byte)bbpRead(49);
+    }
+   }catch(IOException|RuntimeException e){primary=e;throw e;}
+   finally{
+    try{
+     bbpWrite(22,0);bbpWrite(244,0);bbpWrite(21,1);pause(1);bbpWrite(21,0);
+     write(0x504,0);write(0x50c,setting);write(0x504,bypass);
+     rfWrite(5,3,vga);rfWrite(4,39,mixer);bbpWrite(47,r47);
+     bbpWrite(23,r23);bbpWrite(58,r58);bbpWrite(241,r241);
+     if(read(0x504)!=bypass||read(0x50c)!=setting||rfRead(5,3)!=vga||rfRead(4,39)!=mixer)
+      throw new IOException("TSSI restoration mismatch");
+     idle();
+    }catch(IOException|RuntimeException cleanup){
+     if(primary!=null)primary.addSuppressed(cleanup);else throw cleanup;
+    }
+   }
+   return samples;
   }
   int bbpVersion()throws IOException{
    for(int i=0;i<20;i++){

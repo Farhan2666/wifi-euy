@@ -15,7 +15,9 @@ public final class Mt7601PostBootTest {
   int rfTrim=-1,sample=12,tempReads;
   boolean stuckTemp,badBbpEcho,badRfEcho,allowIq,stuckRxdc,failRxdcAck,failDisable;
   int rxdcStarts,rxdcReads,rxdcStops,rxEnables;
-  boolean rxdcInProgress;
+  boolean rxdcInProgress,allowThermal,stuckTssi;
+  int tssiRead,tssiPolls;
+  int[] tssiSamples={-10,30,-5,5};
   final List<Long> calibrationValues=new ArrayList<>();
   final List<Integer> rfAddresses=new ArrayList<>(),calibrations=new ArrayList<>();
   final Map<Integer,Integer> bbp=new HashMap<>(),rfValues=new HashMap<>();
@@ -36,13 +38,14 @@ public final class Mt7601PostBootTest {
      int offset=(int)((val>>>8)&255);
      if((val&0x10000)!=0){
       int data=offset==0?(noBbp?0:0x12):bbp.getOrDefault(offset,0);
-      if(offset==47){tempReads++;if(stuckTemp)data|=0x10;}
-      if(offset==49)data=sample&255;
+      if(offset==47){tempReads++;if(stuckTemp)data|=0x10;if(allowThermal&&stuckTssi&&(data&0x10)!=0)tssiPolls++;}
+      if(offset==49){data=sample&255;if(allowThermal){if(tssiRead>=4)throw new AssertionError("extra TSSI sample");data=tssiSamples[tssiRead++]&255;}}
       if(offset==159&&rxdcInProgress&&bbp.getOrDefault(158,0)==0x8c){rxdcReads++;data=stuckRxdc?0x4c:0x0c;}
       regs.put(base,((long)(badBbpEcho&&offset!=0?offset^1:offset)<<8)|data);
      }else{
       bbp.put(offset,(int)(val&255));
       if(offset==22&&(val&255)==0x40&&!stuckTemp)bbp.put(47,bbp.getOrDefault(47,0)&~0x10);
+      if(allowThermal&&((offset==22&&(val&255)==0x40)||(offset==244&&(val&255)==0x31))){if(stuckTssi)bbp.put(47,0x50);else bbp.put(47,0x40);}
       regs.put(base,val&~0x20000L);
      }
     }
@@ -75,7 +78,8 @@ public final class Mt7601PostBootTest {
      (allowIq&&((id==6&&value<=1)||((id==4||id==5||id==8)&&value==0)||id==7)));
    boolean dc=allowIq&&cmd==12&&((len==32&&u32(b,4)==0x4000009eL&&u32(b,8)==0x8d&&u32(b,12)==0x4000009fL&&u32(b,16)==0xfc&&u32(b,20)==0x4000009eL&&u32(b,24)==0x8c&&u32(b,28)==0x4000009fL&&u32(b,32)==0x4c)||
       (len==16&&u32(b,4)==0x4000009eL&&u32(b,8)==0x8d&&u32(b,12)==0x4000009fL&&u32(b,16)==0xe0));
-   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&(rf||cal||dc)))throw new AssertionError("bench command guard rejected pinned setup");
+   boolean therm=allowThermal&&cmd==12&&len>=8&&u32(b,4)>=0x40000000L&&u32(b,4)<=0x400000ffL;
+   if(!Mt7601PostBoot.permitsCommand(cmd,Arrays.copyOfRange(b,4,4+len))&&!(allowRf&&(rf||cal||dc||therm)))throw new AssertionError("bench command guard rejected pinned setup");
    if(shortCommand)return b.length-1;
    if(cmd==1){if(seq!=0||u32(b,4)!=1||u32(b,8)!=1||arms!=0)throw new AssertionError("Q_SELECT");}
    else if(arms!=1)throw new AssertionError("not armed");
@@ -209,6 +213,38 @@ public final class Mt7601PostBootTest {
   byte[] signed=calibration();signed[0xd1]=20;Fake cold=new Fake();cold.sample=10;
   Mt7601PostBoot.Result co=readyIq(cold,Mt7601Efuse.parse(signed));co.calibrateIq();
   check(cold.calibrationValues.get(cold.calibrationValues.size()-1)==(0xffffffffL&-390),"negative DPD temperature encoded as signed 32-bit");
+  cal.allowThermal=true;
+  Mt7601PostBoot.ThermalCalibration normal=calibrated.calibrateThermal();
+  check(normal.mode==Mt7601Thermal.Mode.NORMAL&&!normal.pllProtected&&normal.tssi==null,"normal thermal mode without TSSI feedback");
+  check(cal.tssiRead==0&&cal.bbp.get(75)==0x60&&cal.bbp.get(69)==0x12,"normal 20MHz table, no TSSI on disabled board");
+  fail(calibrated::calibrateThermal,Mt7601PostBoot.Stage.RF_THERMAL,false,"thermal stage cannot replay");
+  fail(unprepared::calibrateThermal,Mt7601PostBoot.Stage.RF_THERMAL,false,"thermal requires IQ calibration");
+  byte[] te=calibration();te[0x37]=0x20;te[0x6e]=2;te[0xd0]=10;
+  Mt7601Efuse.Profile tp=Mt7601Efuse.parse(te);
+  Fake ts=new Fake();Mt7601PostBoot.Result tr=readyIq(ts,tp);tr.calibrateIq();ts.allowThermal=true;
+  ts.regs.put(0x504,0x1110L);ts.regs.put(0x50c,0x2220L);ts.regs.put(0x13b4,0x100L);
+  ts.bbp.put(21,0);ts.bbp.put(22,0);ts.bbp.put(244,0);
+  int vga=ts.rfValues.getOrDefault((5<<14)|(3<<8),0),mix=ts.rfValues.getOrDefault((4<<14)|(39<<8),0);
+  Mt7601PostBoot.ThermalCalibration t=tr.calibrateThermal();
+  check(ts.tssiRead==4&&t.tssi!=null&&t.tssi.baseline==-10&&t.tssi.highBaseline==-5&&t.tssi.highOffsetDb==0,"four signed TSSI samples and gain difference");
+  check(ts.get(0x13b4)==(0x100L|(t.tssi.initialOffset&63)),"only ALC compensation bits changed");
+  check(ts.get(0x504)==0x1110L&&ts.get(0x50c)==0x2220L&&ts.rfValues.get((5<<14)|(3<<8))==vga&&ts.rfValues.get((4<<14)|(39<<8))==mix,"TSSI RF settings restored");
+  check(ts.bbp.get(22)==0&&ts.bbp.get(244)==0&&ts.get(0x1004)==0,"TSSI triggers cleared and MAC idle");
+  Fake timeoutTssi=new Fake();Mt7601PostBoot.Result tt=readyIq(timeoutTssi,tp);tt.calibrateIq();timeoutTssi.allowThermal=true;timeoutTssi.stuckTssi=true;
+  timeoutTssi.bbp.put(21,0);timeoutTssi.bbp.put(22,0);timeoutTssi.bbp.put(244,0);
+  fail(tt::calibrateThermal,Mt7601PostBoot.Stage.RF_THERMAL,true,"TSSI bounded timeout");
+  check(timeoutTssi.tssiRead==0&&timeoutTssi.tssiPolls==20&&timeoutTssi.bbp.get(22)==0&&timeoutTssi.get(0x13b4)==0,"timeout restores trigger and skips compensation");
+  Fake invalidTssi=new Fake();Mt7601PostBoot.Result it=readyIq(invalidTssi,tp);it.calibrateIq();invalidTssi.allowThermal=true;invalidTssi.tssiSamples=new int[]{10,10,-5,5};
+  invalidTssi.bbp.put(21,0);invalidTssi.bbp.put(22,0);invalidTssi.bbp.put(244,0);
+  fail(it::calibrateThermal,Mt7601PostBoot.Stage.RF_THERMAL,true,"zero TSSI difference rejected");
+  check(invalidTssi.get(0x13b4)==0&&invalidTssi.bbp.get(22)==0,"invalid sample no fabricated compensation");
+  cold.allowThermal=true;
+  Mt7601PostBoot.ThermalCalibration low=co.calibrateThermal();
+  check(low.mode==Mt7601Thermal.Mode.LOW&&low.pllProtected&&cold.bbp.get(75)==0x5e&&cold.rfValues.get((4<<14)|(4<<8))==6,"cold mode and PLL protection");
+  check(Mt7601Thermal.mode(351,true)==Mt7601Thermal.Mode.HIGH&&Mt7601Thermal.mode(350,true)==Mt7601Thermal.Mode.NORMAL&&Mt7601Thermal.mode(-250,true)==Mt7601Thermal.Mode.LOW,"initial temperature thresholds");
+  check(Mt7601Thermal.pllProtection(50,true)&&!Mt7601Thermal.pllProtection(51,true)&&!Mt7601Thermal.pllProtection(-50,false)&&Mt7601Thermal.pllProtection(-51,false),"PLL hysteresis boundaries");
+  check(!Mt7601Thermal.recalibrateDpd(450,0)&&Mt7601Thermal.recalibrateDpd(-451,0),"DPD recalibration threshold");
+  check(Mt7601Thermal.linearToDb(1)==0&&Mt7601Thermal.linearToDb(2)>0&&Mt7601Thermal.linearToDb(40)==Mt7601Thermal.linearToDb(10*4),"fixed-point logarithm");
   System.out.println("MT7601U post-firmware setup: "+n+" checks passed");
  }
 }
